@@ -1,0 +1,47 @@
+# Environment & secrets (never commit)
+.env
+.env.*
+!.env.example
+*.pem
+*.key
+credentials*.json
+*secret*.json
+
+# SQLite databases & local student data
+*.db
+*.db-shm
+*.db-wal
+*.sqlite
+*.sqlite3
+
+# Python virtual environments & caches
+.venv/
+venv/
+env/
+__pycache__/
+*.py[cod]
+.pytest_cache/
+*.egg-info/
+
+# Node & build outputs
+node_modules/
+frontend/node_modules/
+frontend/dist/
+dist/
+build/
+*.log
+.DS_Store
+Thumbs.db
+
+# Private PW curriculum exports, PDFs, & restricted materials
+pw_curriculum_raw*.json
+curriculum_manifest*.json
+curriculum_manifest*.csv
+curriculum_map.json
+curriculum_summary*.md
+resource_import_report*.csv
+resource_cleanup_report.md
+mimo_ingestion_report.md
+/PDFs/
+/pages/
+/validate_and_build_manifest.py
