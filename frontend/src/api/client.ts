@@ -21,6 +21,8 @@ import type {
   VoiceSynthesizeResponse,
 } from '../types/mimo'
 
+const API_BASE_URL = (import.meta.env.VITE_API_BASE_URL || "").replace(/\/+$/, "")
+
 export class MimoApiError extends Error {
   status: number
   constructor(message: string, status: number) {
@@ -30,7 +32,7 @@ export class MimoApiError extends Error {
 }
 
 async function request<T>(path: string, init?: RequestInit): Promise<T> {
-  const res = await fetch(path, {
+  const res = await fetch(`${API_BASE_URL}${path}`, {
     credentials: 'include',
     headers: { 'Content-Type': 'application/json', ...(init?.headers || {}) },
     ...init,

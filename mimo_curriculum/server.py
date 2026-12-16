@@ -38,14 +38,27 @@ ENGINE = TeachingEngine(GATEWAY)
 VOICE_ENGINE = VoiceEngine()
 STT_PROVIDER = OpenAICompatibleSTTProvider()
 
-HOST = "127.0.0.1"
-PORT = 8000
+HOST = os.environ.get("HOST", "127.0.0.1")
+PORT = int(os.environ.get("PORT", "8000"))
 ALLOWED_UPLOAD_EXTS = {".png", ".jpg", ".jpeg", ".webp", ".pdf"}
 MAX_UPLOAD_BYTES = 10 * 1024 * 1024
 
 
 def _dict_rows(rows: list[sqlite3.Row]) -> list[dict]:
     return [dict(r) for r in rows]
+
+
+def _session_cookie(token: str, *, max_age: int | None = None) -> str:
+    same_site = os.environ.get("MIMO_COOKIE_SAMESITE", "Lax").capitalize()
+    if same_site not in {"Lax", "Strict", "None"}:
+        same_site = "Lax"
+    secure = os.environ.get("MIMO_COOKIE_SECURE", "0") == "1" or same_site == "None"
+    parts = [f"mimo_session={token}", "HttpOnly", "Path=/", f"SameSite={same_site}"]
+    if secure:
+        parts.append("Secure")
+    if max_age is not None:
+        parts.append(f"Max-Age={max_age}")
+    return "; ".join(parts)
 
 
 class MimoHandler(BaseHTTPRequestHandler):
@@ -55,16 +68,25 @@ class MimoHandler(BaseHTTPRequestHandler):
         # Keep server output clean
         pass
 
+    def _configured_origins(self) -> set[str]:
+        raw = os.environ.get("MIMO_CORS_ORIGINS")
+        if raw is None:
+            raw = "http://localhost:5173,http://127.0.0.1:5173"
+        return {origin.strip().rstrip("/") for origin in raw.split(",") if origin.strip()}
+
+    def _origin_allowed(self) -> bool:
+        origin = self.headers.get("Origin")
+        return not origin or origin.rstrip("/") in self._configured_origins()
+
     def _allowed_origin(self) -> str:
-        req_origin = self.headers.get("Origin") or ""
-        env_origins = {
-            o.strip()
-            for o in (os.environ.get("MIMO_CORS_ORIGINS") or "http://localhost:5173,http://127.0.0.1:5173").split(",")
-            if o.strip()
-        }
-        if req_origin in env_origins:
-            return req_origin
-        return next(iter(env_origins), "http://localhost:5173")
+        origin = self.headers.get("Origin") or ""
+        return origin if origin.rstrip("/") in self._configured_origins() else ""
+
+    def _reject_disallowed_origin(self) -> bool:
+        if self._origin_allowed():
+            return False
+        self._send_json(403, {"error": "Origin is not allowed."})
+        return True
 
     def _client_key(self) -> str:
         return self.client_address[0] if self.client_address else "local"
@@ -74,10 +96,13 @@ class MimoHandler(BaseHTTPRequestHandler):
         self.send_response(status)
         self.send_header("Content-Type", "application/json; charset=utf-8")
         self.send_header("Content-Length", str(len(body)))
-        self.send_header("Access-Control-Allow-Origin", self._allowed_origin())
-        self.send_header("Access-Control-Allow-Credentials", "true")
-        self.send_header("Access-Control-Allow-Methods", "GET, POST, PATCH, DELETE, OPTIONS")
-        self.send_header("Access-Control-Allow-Headers", "Content-Type, Authorization, X-Admin-Token")
+        origin = self._allowed_origin()
+        if origin:
+            self.send_header("Access-Control-Allow-Origin", origin)
+            self.send_header("Access-Control-Allow-Credentials", "true")
+            self.send_header("Access-Control-Allow-Methods", "GET, POST, PATCH, DELETE, OPTIONS")
+            self.send_header("Access-Control-Allow-Headers", "Content-Type, Authorization, X-Admin-Token")
+            self.send_header("Vary", "Origin")
         if extra_headers:
             for hk, hv in extra_headers.items():
                 self.send_header(hk, hv)
@@ -92,9 +117,13 @@ class MimoHandler(BaseHTTPRequestHandler):
         return json.loads(raw) if raw.strip() else {}
 
     def do_OPTIONS(self):
+        if self._reject_disallowed_origin():
+            return
         self._send_json(204, {})
 
     def do_GET(self):
+        if self._reject_disallowed_origin():
+            return
         parsed = urlparse(self.path)
         path = parsed.path
         qs = {k: v[0] for k, v in parse_qs(parsed.query).items()}
@@ -633,6 +662,8 @@ class MimoHandler(BaseHTTPRequestHandler):
             conn.close()
 
     def do_POST(self):
+        if self._reject_disallowed_origin():
+            return
         parsed = urlparse(self.path)
         path = parsed.path
         try:
@@ -655,7 +686,7 @@ class MimoHandler(BaseHTTPRequestHandler):
                         grade=body.get("grade") or "Grade 5",
                         preferred_language=body.get("preferred_language") or "English (India)",
                     )
-                    cookie = f"mimo_session={res['token']}; HttpOnly; SameSite=Lax; Path=/"
+                    cookie = _session_cookie(res["token"])
                     return self._send_json(201, res, {"Set-Cookie": cookie})
                 except AuthError as exc:
                     return self._send_json(exc.status, {"error": exc.message, "code": exc.code})
@@ -666,7 +697,7 @@ class MimoHandler(BaseHTTPRequestHandler):
                     return self._send_json(429, {"error": "Too many login attempts. Please wait."}, {"Retry-After": str(retry_after)})
                 try:
                     res = login_user(conn, email=body.get("email") or "", password=body.get("password") or "")
-                    cookie = f"mimo_session={res['token']}; HttpOnly; SameSite=Lax; Path=/"
+                    cookie = _session_cookie(res["token"])
                     return self._send_json(200, res, {"Set-Cookie": cookie})
                 except AuthError as exc:
                     return self._send_json(exc.status, {"error": exc.message, "code": exc.code})
@@ -674,7 +705,7 @@ class MimoHandler(BaseHTTPRequestHandler):
             if path == "/api/auth/logout":
                 tok = extract_session_token(self.headers)
                 logout_token(conn, tok)
-                return self._send_json(200, {"ok": True}, {"Set-Cookie": "mimo_session=; HttpOnly; SameSite=Lax; Path=/; Max-Age=0"})
+                return self._send_json(200, {"ok": True}, {"Set-Cookie": _session_cookie("", max_age=0)})
 
             if path == "/api/voice/synthesize":
                 ok, retry_after = VOICE_RATE_LIMITER.check(f"tts:{self._client_key()}")
@@ -1138,6 +1169,8 @@ class MimoHandler(BaseHTTPRequestHandler):
             conn.close()
 
     def do_PATCH(self):
+        if self._reject_disallowed_origin():
+            return
         parsed = urlparse(self.path)
         path = parsed.path
         try:

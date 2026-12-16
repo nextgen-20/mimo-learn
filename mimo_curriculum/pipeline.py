@@ -7,7 +7,7 @@ from mimo_curriculum.loader import load_v2_manifest
 from mimo_curriculum.processors import run_resource_ingestion
 
 WORKSPACE = os.environ.get("MIMO_WORKSPACE") or os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-DEFAULT_DB = os.path.join(WORKSPACE, "mimo_curriculum.db")
+DEFAULT_DB = os.environ.get("MIMO_DB_PATH") or os.path.join(WORKSPACE, "mimo_curriculum.db")
 DEFAULT_MANIFEST = os.path.join(WORKSPACE, "curriculum_manifest_v2.json")
 
 
