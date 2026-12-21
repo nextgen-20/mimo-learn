@@ -233,7 +233,7 @@ export function SlideRenderer({
                   type="button"
                   className="btn btn-ghost"
                   style={{ justifyContent: 'flex-start', textAlign: 'left' }}
-                  disabled={submitting}
+                  disabled={submitting || attempt?.is_correct === 1}
                   onClick={() => onSubmitAnswer(opt)}
                 >
                   {opt}
@@ -250,7 +250,7 @@ export function SlideRenderer({
                   type="button"
                   className="btn btn-secondary"
                   style={{ flex: 1 }}
-                  disabled={submitting}
+                  disabled={submitting || attempt?.is_correct === 1}
                   onClick={() => onSubmitAnswer(choice)}
                 >
                   {choice}
@@ -275,7 +275,7 @@ export function SlideRenderer({
                 value={textAnswer}
                 onChange={(e) => setTextAnswer(e.target.value)}
               />
-              <button type="submit" className="btn btn-primary" disabled={submitting || !textAnswer.trim()}>
+              <button type="submit" className="btn btn-primary" disabled={submitting || !textAnswer.trim() || attempt?.is_correct === 1}>
                 {submitting ? 'Checking...' : 'Check Answer'}
               </button>
             </form>
@@ -327,7 +327,7 @@ export function SlideRenderer({
               }}
             >
               {attempt.is_correct ? <CheckCircle2 size={18} color="#176B45" /> : null}
-              <span>{attempt.feedback}</span>
+              <span>{attempt.feedback}{attempt.is_correct === 1 ? ' You’ve got this!' : ' You can try again or ask Mimo for a simpler explanation.'}</span>
             </div>
           )}
         </div>
