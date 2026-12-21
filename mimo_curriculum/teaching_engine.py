@@ -7,6 +7,7 @@ from typing import Optional
 
 from mimo_curriculum.language import (
     build_language_system_instruction,
+    check_and_clean_repetition,
     detect_language_request,
     is_pure_language_switch,
     validate_response_language,
@@ -116,12 +117,15 @@ class TeachingEngine:
         role_tier: str = "primary",
         temperature: float = 0.35,
         max_tokens: int = 700,
+        history: Optional[list[dict[str, str]]] = None,
     ) -> dict:
-        """Enforce target_language in system prompt on every call and validate output script."""
+        """Enforce target_language in system prompt, pass context, and guard against repetition."""
+        hist_msgs = list(history or [])
         lang_rule = build_language_system_instruction(target_language, stronger=False)
         completion = self.gateway.chat_completion(
             [
                 {"role": "system", "content": f"{system_prompt}\n\n{lang_rule}"},
+                *hist_msgs,
                 {"role": "user", "content": user_prompt},
             ],
             role_tier=role_tier,
@@ -129,14 +133,16 @@ class TeachingEngine:
             max_tokens=max_tokens,
         )
         ok, reason = validate_response_language(completion["content"], target_language)
-        if ok:
-            return {"ok": True, "reason": "ok", **completion}
+        cleaned, needs_retry, rep_reason = check_and_clean_repetition(completion["content"])
+        if ok and not needs_retry:
+            return {"ok": True, "reason": "ok", **completion, "content": cleaned}
 
         # Retry once with a stronger system instruction (applies to primary & fallback models)
         stronger_rule = build_language_system_instruction(target_language, stronger=True)
         retry_comp = self.gateway.chat_completion(
             [
                 {"role": "system", "content": f"{system_prompt}\n\n{stronger_rule}"},
+                *hist_msgs,
                 {"role": "user", "content": user_prompt},
             ],
             role_tier=role_tier,
@@ -144,14 +150,15 @@ class TeachingEngine:
             max_tokens=max_tokens,
         )
         ok2, reason2 = validate_response_language(retry_comp["content"], target_language)
+        cleaned2, _, _ = check_and_clean_repetition(retry_comp["content"])
         if ok2:
-            return {"ok": True, "reason": "ok_after_retry", **retry_comp}
+            return {"ok": True, "reason": "ok_after_retry", **retry_comp, "content": cleaned2}
 
         return {
             "ok": False,
-            "reason": reason2,
+            "reason": reason2 if not ok2 else rep_reason,
             "model_used": retry_comp["model_used"],
-            "content": retry_comp["content"],
+            "content": cleaned2 or retry_comp["content"],
         }
 
     def ensure_chapter_outline(
@@ -468,23 +475,36 @@ class TeachingEngine:
         conversation_id: Optional[int] = None,
     ) -> dict:
         """Answer Ask Mimo / Classroom interruption with enforced, persisted language."""
-        # Resolve active language from request, session, or conversation
-        active_lang = preferred_language or "English"
-        if session_id is not None:
-            s_row = conn.execute(
-                "SELECT preferred_language FROM lesson_sessions WHERE id = ?", (session_id,)
-            ).fetchone()
-            if s_row and s_row["preferred_language"]:
-                active_lang = s_row["preferred_language"]
+        # Resolve active language: explicit request param > stored session/conversation > English
+        active_lang = (preferred_language or "").strip()
+        if not active_lang:
+            active_lang = "English"
+            if session_id is not None:
+                s_row = conn.execute(
+                    "SELECT preferred_language FROM lesson_sessions WHERE id = ?", (session_id,)
+                ).fetchone()
+                if s_row and s_row["preferred_language"]:
+                    active_lang = s_row["preferred_language"]
+            elif conversation_id is not None:
+                c_row = conn.execute(
+                    "SELECT preferred_language FROM chat_conversations WHERE id = ?", (conversation_id,)
+                ).fetchone()
+                if c_row and c_row["preferred_language"]:
+                    active_lang = c_row["preferred_language"]
         elif conversation_id is not None:
-            c_row = conn.execute(
-                "SELECT preferred_language FROM chat_conversations WHERE id = ?", (conversation_id,)
-            ).fetchone()
-            if c_row and c_row["preferred_language"]:
-                active_lang = c_row["preferred_language"]
+            conn.execute(
+                "UPDATE chat_conversations SET preferred_language = ?, updated_at = datetime('now') WHERE id = ?",
+                (active_lang, conversation_id),
+            )
+            conn.commit()
 
         detected = detect_language_request(question)
-        if detected:
+        # Do not let Devanagari auto-detection overwrite an explicit Devanagari language like Marathi
+        if detected and not (
+            (preferred_language or "").strip() == "Marathi"
+            and detected == "Hindi"
+            and "hindi" not in (question or "").lower()
+        ):
             active_lang = detected
             if session_id is not None:
                 conn.execute(
@@ -542,17 +562,38 @@ class TeachingEngine:
                 + "\n".join(f"- {h['title']}: {h['content']}" for h in hits)
             )
 
+        # Load recent conversation context so Mimo answers naturally without repeating openings
+        history_msgs: list[dict[str, str]] = []
+        if conversation_id is not None:
+            hist_rows = conn.execute(
+                "SELECT role, content FROM chat_messages WHERE conversation_id = ? ORDER BY id DESC LIMIT 4",
+                (conversation_id,),
+            ).fetchall()
+            for r in reversed(hist_rows):
+                role_name = "user" if r["role"] == "student" else "assistant"
+                if (r["content"] or "").strip():
+                    history_msgs.append({"role": role_name, "content": r["content"].strip()})
+        elif session_id is not None:
+            hist_rows = conn.execute(
+                "SELECT role, content FROM lesson_interactions WHERE session_id = ? AND interaction_type IN ('tutor_q', 'tutor_a') ORDER BY id DESC LIMIT 4",
+                (session_id,),
+            ).fetchall()
+            for r in reversed(hist_rows):
+                role_name = "user" if r["role"] == "student" else "assistant"
+                if (r["content"] or "").strip():
+                    history_msgs.append({"role": role_name, "content": r["content"].strip()})
+
         system_prompt = (
-            "You are Mimo, a warm, patient 1-on-1 AI tutor. Explain at the student's grade level, "
-            "guide step by step with Socratic hints when solving problems, and never claim "
-            "independently generated explanations are official PW book text. "
-            "Do not repeatedly ask the student which language they prefer."
+            "You are Mimo, a warm, engaging 1-on-1 AI teacher. Explain at the student's grade level using "
+            "conversational language, clear steps, and everyday examples or analogies. "
+            "Answer the student's actual question directly instead of repeatedly offering help or asking which language they prefer. "
+            "Never claim independently generated explanations are official PW book text."
         )
         if is_pure_language_switch(question):
             user_prompt = (
                 "\n".join(context_lines)
                 + f"\n\nThe student requested to switch language ({question}). "
-                f"Greet them briefly in {active_lang} and ask what they would like to learn in this chapter."
+                f"Greet them warmly in 1 short sentence in {active_lang} and invite them to ask their first question about this topic."
             )
         else:
             user_prompt = "\n".join(context_lines) + f"\n\nStudent message: {question}"
@@ -563,6 +604,7 @@ class TeachingEngine:
             target_language=active_lang,
             role_tier="primary",
             max_tokens=700,
+            history=history_msgs,
         )
 
         if not guarded["ok"]:

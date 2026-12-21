@@ -2,14 +2,44 @@
 
 import base64
 import hashlib
+import io
 import json
 import os
 import re
 import sqlite3
 import urllib.error
 import urllib.request
+import wave
 from dataclasses import dataclass
 from typing import Optional
+
+MITHI_VOICES = [
+    {"id": "vaidehi", "label": "Vaidehi (Mithi Hindi/Indian, Female)", "gender": "FEMALE"},
+    {"id": "ahana", "label": "Ahana (Mithi Hindi/Indian, Female)", "gender": "FEMALE"},
+    {"id": "charvi", "label": "Charvi (Mithi Hindi/Indian, Female)", "gender": "FEMALE"},
+    {"id": "malini", "label": "Malini (Mithi Hindi/Indian, Female)", "gender": "FEMALE"},
+    {"id": "jahnavi", "label": "Jahnavi (Mithi Hindi/Indian, Female)", "gender": "FEMALE"},
+    {"id": "nakul", "label": "Nakul (Mithi Hindi/Indian, Male)", "gender": "MALE"},
+    {"id": "satvik", "label": "Satvik (Mithi Hindi/Indian, Male)", "gender": "MALE"},
+    {"id": "anirban", "label": "Anirban (Mithi Hindi/Indian, Male)", "gender": "MALE"},
+    {"id": "vasant", "label": "Vasant (Mithi Hindi/Indian, Male)", "gender": "MALE"},
+    {"id": "siddhant", "label": "Siddhant (Mithi Hindi/Indian, Male)", "gender": "MALE"},
+]
+
+MITHI_LANG_CODES = {
+    "English (India)": "en",
+    "Hindi": "hi",
+    "Hinglish": "hi",
+    "Bengali": "bn",
+    "Gujarati": "gu",
+    "Kannada": "kn",
+    "Malayalam": "ml",
+    "Marathi": "mr",
+    "Odia": "or",
+    "Punjabi": "pa",
+    "Tamil": "ta",
+    "Telugu": "te",
+}
 
 SUPPORTED_LANGUAGES = {
     "English (India)": {
@@ -279,6 +309,85 @@ class AzureSpeechTTSProvider(BaseTTSProvider):
             return resp.read(), "audio/mpeg"
 
 
+def _merge_wav_chunks(parts: list[bytes]) -> bytes:
+    """Merge multiple 24kHz mono WAV byte payloads into a single valid WAV stream."""
+    if not parts:
+        return b""
+    if len(parts) == 1:
+        return parts[0]
+    out_buf = io.BytesIO()
+    params = None
+    with wave.open(out_buf, "wb") as w_out:
+        for idx, p in enumerate(parts):
+            with wave.open(io.BytesIO(p), "rb") as w_in:
+                if idx == 0:
+                    params = w_in.getparams()
+                    w_out.setparams(params)
+                w_out.writeframes(w_in.readframes(w_in.getnframes()))
+    return out_buf.getvalue()
+
+
+class MithiTTSProvider(BaseTTSProvider):
+    """Cloud-hosted Oomni/mithi-v2-flash TTS provider (Apache-2.0, 11 Indian languages, 10 voices)."""
+
+    name = "mithi_v2_flash"
+
+    def __init__(self, endpoint: Optional[str] = None, token: Optional[str] = None):
+        raw_url = endpoint if endpoint is not None else (
+            os.environ.get("MIMO_MITHI_TTS_URL") or os.environ.get("MITHI_TTS_URL") or ""
+        )
+        self.endpoint = raw_url.strip().rstrip("/")
+        if self.endpoint and not self.endpoint.endswith("/synthesize"):
+            self.endpoint = f"{self.endpoint}/synthesize"
+        self.token = (
+            token
+            if token is not None
+            else (
+                os.environ.get("MIMO_MITHI_TTS_TOKEN")
+                or os.environ.get("MITHI_TTS_TOKEN")
+                or os.environ.get("HF_TOKEN")
+                or ""
+            )
+        ).strip()
+
+    def is_configured(self) -> bool:
+        return bool(self.endpoint)
+
+    def supports_language(self, language: str) -> bool:
+        return language in MITHI_LANG_CODES
+
+    def synthesize_chunk(self, text: str, *, language: str, bcp47: str, voice_id: str, rate: float) -> tuple[bytes, str]:
+        if not self.is_configured():
+            raise RuntimeError("Mithi TTS URL is not configured.")
+        mithi_lang = MITHI_LANG_CODES.get(language, "hi")
+        chosen_voice = (voice_id or "vaidehi").strip().lower()
+        valid_ids = {v["id"] for v in MITHI_VOICES}
+        if chosen_voice not in valid_ids:
+            chosen_voice = "vaidehi"
+        headers = {"Content-Type": "application/json"}
+        if self.token:
+            headers["Authorization"] = f"Bearer {self.token}"
+        payload = {"text": text, "lang": mithi_lang, "voice": chosen_voice}
+        req = urllib.request.Request(
+            self.endpoint,
+            data=json.dumps(payload).encode("utf-8"),
+            headers=headers,
+            method="POST",
+        )
+        with urllib.request.urlopen(req, timeout=45) as resp:
+            ctype = (resp.headers.get("Content-Type") or "").lower()
+            raw = resp.read()
+        if "application/json" in ctype:
+            data = json.loads(raw.decode("utf-8"))
+            b64 = data.get("audio_base64") or ""
+            if not b64:
+                raise RuntimeError("Mithi TTS returned empty audio_base64.")
+            return base64.b64decode(b64), data.get("mime_type") or "audio/wav"
+        if not raw:
+            raise RuntimeError("Mithi TTS returned empty WAV audio.")
+        return raw, "audio/wav"
+
+
 class VoiceEngine:
     """Coordinates provider selection, chunked synthesis, caching, and browser fallback."""
 
@@ -286,22 +395,29 @@ class VoiceEngine:
         if providers is not None:
             self.providers = providers
         else:
-            pref = (os.environ.get("MIMO_TTS_PROVIDER") or "google").strip().lower()
+            pref = (os.environ.get("MIMO_TTS_PROVIDER") or "mithi").strip().lower()
+            m = MithiTTSProvider()
             g = GoogleCloudTTSProvider()
             a = AzureSpeechTTSProvider()
-            self.providers = [a, g] if pref == "azure" else [g, a]
+            if pref == "azure":
+                self.providers = [m, a, g]
+            else:
+                self.providers = [m, g, a]
 
     def status_summary(self) -> dict:
         configured = [p.name for p in self.providers if p.is_configured()]
         return {
             "cloud_configured": len(configured) > 0,
+            "mithi_configured": any(p.name == "mithi_v2_flash" and p.is_configured() for p in self.providers),
             "active_providers": configured,
             "fallback_provider": "browser_speech_synthesis",
             "languages": {
                 name: {
                     "code": info["code"],
                     "tier": info["tier"],
-                    "voices": (info.get("google_voices") or []) + (info.get("azure_voices") or []),
+                    "voices": (MITHI_VOICES if name in MITHI_LANG_CODES else [])
+                    + (info.get("google_voices") or [])
+                    + (info.get("azure_voices") or []),
                 }
                 for name, info in SUPPORTED_LANGUAGES.items()
             },
@@ -398,8 +514,11 @@ class VoiceEngine:
                 continue
             chosen_voice = voice_id
             if not chosen_voice:
-                vlist = meta.get("azure_voices") if prov.name == "azure_speech_tts" else meta.get("google_voices")
-                chosen_voice = vlist[0]["id"] if vlist else ""
+                if prov.name == "mithi_v2_flash":
+                    chosen_voice = "vaidehi"
+                else:
+                    vlist = meta.get("azure_voices") if prov.name == "azure_speech_tts" else meta.get("google_voices")
+                    chosen_voice = vlist[0]["id"] if vlist else ""
             try:
                 audio_parts: list[bytes] = []
                 mime = "audio/mpeg"
@@ -409,7 +528,8 @@ class VoiceEngine:
                     )
                     ch["audio_base64"] = base64.b64encode(part_bytes).decode("ascii")
                     audio_parts.append(part_bytes)
-                full_b64 = base64.b64encode(b"".join(audio_parts)).decode("ascii")
+                merged_bytes = _merge_wav_chunks(audio_parts) if mime == "audio/wav" else b"".join(audio_parts)
+                full_b64 = base64.b64encode(merged_bytes).decode("ascii")
                 total_dur = chunks[-1]["end_ms"] if chunks else 0
 
                 if is_personalized and session_id is not None:

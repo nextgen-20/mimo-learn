@@ -386,8 +386,8 @@ export function ProfilePage({ profile, onProfileSaved }: ProfilePageProps) {
                     borderRadius: 12,
                     fontSize: '0.84rem',
                     fontWeight: 700,
-                    background: testResult.ok ? 'var(--mint)' : '#FFF5F8',
-                    color: testResult.ok ? '#176B45' : '#9C2454',
+                    background: testResult.ok ? 'var(--mint)' : 'var(--surface-error)',
+                    color: testResult.ok ? '#6EE7B7' : '#FDA4AF',
                   }}
                 >
                   {testResult.message}
@@ -399,10 +399,10 @@ export function ProfilePage({ profile, onProfileSaved }: ProfilePageProps) {
                   style={{
                     padding: '10px 12px',
                     borderRadius: 12,
-                    background: '#FFFDF5',
-                    border: '1px solid #F6E6A9',
+                    background: 'var(--surface-warn)',
+                    border: '1px solid rgba(245, 158, 11, 0.35)',
                     fontSize: '0.84rem',
-                    color: '#7C5800',
+                    color: '#FDE68A',
                   }}
                 >
                   <strong>How to enable Hindi voice on Windows 11 (free, no API key):</strong> Open Windows{' '}
@@ -451,7 +451,7 @@ export function ProfilePage({ profile, onProfileSaved }: ProfilePageProps) {
             )}
 
             {llmStatus.last_fallback_event && (
-              <div style={{ padding: 10, borderRadius: 12, background: '#FFFDF5', border: '1px solid #F6E6A9', fontSize: '0.84rem' }}>
+              <div style={{ padding: 10, borderRadius: 12, background: 'var(--surface-warn)', border: '1px solid rgba(245, 158, 11, 0.35)', fontSize: '0.84rem' }}>
                 <strong>Last failover:</strong> {llmStatus.last_fallback_event.from_model} →{' '}
                 {llmStatus.last_fallback_event.to_model} ({llmStatus.last_fallback_event.reason})
               </div>
@@ -470,7 +470,7 @@ export function ProfilePage({ profile, onProfileSaved }: ProfilePageProps) {
                       gap: 8,
                       padding: '8px 12px',
                       borderRadius: 12,
-                      background: '#F8F7FF',
+                      background: 'var(--surface-sub)',
                       border: '1px solid var(--border)',
                       fontSize: '0.84rem',
                     }}

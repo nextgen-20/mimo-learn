@@ -1436,6 +1436,419 @@ class TestMimoCurriculumPipeline(unittest.TestCase):
         finally:
             conn.close()
 
+    def test_mimo2_chapter_journey_visual_selection_and_adaptive_quiz(self):
+        from mimo_curriculum.auth import AuthError, assert_student_ownership, register_user
+        from mimo_curriculum.chapter_engine import (
+            ensure_chapter_journey,
+            evaluate_journey_quiz,
+            update_journey_stage,
+        )
+        from mimo_curriculum.llm_gateway import GatewayConfig, LLMGateway
+        from mimo_curriculum.scene_generator import build_subject_scene_3d, select_teaching_medium
+
+        # 1. Intelligent visual & 3D selection
+        m_heart = select_teaching_medium("Biology", "Circulatory System", "Human Heart", "Chambers pump blood")
+        self.assertTrue(m_heart["needs_3d"])
+        self.assertEqual(m_heart["medium"], "3d_animation")
+        s_heart = build_subject_scene_3d("Biology", "Circulatory System", "Human Heart")
+        self.assertIsNotNone(s_heart)
+        self.assertEqual(s_heart["scene_type"], "heart")
+        self.assertGreaterEqual(s_heart["segment_duration_sec"], 10)
+
+        m_solar = select_teaching_medium("Science", "Space", "Solar System", "Planets orbit the Sun")
+        self.assertTrue(m_solar["needs_3d"])
+        s_solar = build_subject_scene_3d("Science", "Space", "Solar System")
+        self.assertIsNotNone(s_solar)
+        self.assertEqual(s_solar["scene_type"], "solar_system")
+
+        m_text = select_teaching_medium("English", "Grammar", "Nouns", "A noun names a person or place.")
+        self.assertFalse(m_text["needs_3d"])
+        self.assertIsNone(build_subject_scene_3d("English", "Grammar", "Nouns"))
+
+        # Stub LLM for Chapter Journey generation
+        journey_calls = {"count": 0}
+
+        class JourneyStubHandler(BaseHTTPRequestHandler):
+            def log_message(self, format, *args):
+                pass
+
+            def do_GET(self):
+                body = json.dumps({"data": [{"id": "free/journey-model:free"}]}).encode()
+                self.send_response(200)
+                self.send_header("Content-Type", "application/json")
+                self.send_header("Content-Length", str(len(body)))
+                self.end_headers()
+                self.wfile.write(body)
+
+            def do_POST(self):
+                journey_calls["count"] += 1
+                length = int(self.headers.get("Content-Length", "0"))
+                req = json.loads(self.rfile.read(length).decode())
+                user_msg = req["messages"][-1]["content"]
+                if "Evaluate kindly" in user_msg:
+                    payload = {"is_correct": True, "feedback": "Spot on!"}
+                else:
+                    payload = {
+                        "intro": {
+                            "what_about": "Learn how the heart pumps blood.",
+                            "why_learn": "Keeps every cell alive.",
+                            "outcomes": ["Identify heart chambers"],
+                            "real_world_connection": "Feel your pulse after running.",
+                            "narration": "Welcome! Today we explore the human heart.",
+                        },
+                        "topics": [
+                            {
+                                "topic_order": 0,
+                                "title": "Human Heart Chambers",
+                                "opening_question": "Why does your heart beat faster when you run?",
+                                "concepts": [
+                                    {
+                                        "title": "Four Chambers of the Heart",
+                                        "explanation": "The heart has two atria and two ventricles.",
+                                        "real_world_example": "Like a double pump in a building.",
+                                        "diagram_nodes": ["Atria", "Ventricles", "Valves"],
+                                        "understanding_check": {"prompt": "Name the upper chambers.", "expected_points": "atria"},
+                                    }
+                                ],
+                                "quiz": [
+                                    {
+                                        "question_type": "mcq",
+                                        "prompt": "How many chambers does a human heart have?",
+                                        "options": ["2", "4", "6"],
+                                        "correct_answer": "4",
+                                        "explanation": "Two atria and two ventricles.",
+                                        "difficulty": "medium",
+                                    }
+                                ],
+                            }
+                        ],
+                        "revision": {
+                            "summary": "The heart pumps blood through four chambers.",
+                            "key_definitions": ["Atria: upper receiving chambers"],
+                            "key_formulas": [],
+                        },
+                        "assessment": [
+                            {
+                                "topic_index": 0,
+                                "question_type": "true_false",
+                                "prompt": "The human heart has four chambers.",
+                                "options": ["True", "False"],
+                                "correct_answer": "True",
+                                "explanation": "Two atria and two ventricles.",
+                            }
+                        ],
+                    }
+                body = json.dumps({"choices": [{"message": {"content": json.dumps(payload)}}]}).encode()
+                self.send_response(200)
+                self.send_header("Content-Type", "application/json")
+                self.send_header("Content-Length", str(len(body)))
+                self.end_headers()
+                self.wfile.write(body)
+
+        srv = ThreadingHTTPServer(("127.0.0.1", 0), JourneyStubHandler)
+        port = srv.server_address[1]
+        t = threading.Thread(target=srv.serve_forever, daemon=True)
+        t.start()
+
+        conn = get_connection(self.db_path)
+        try:
+            apply_migrations(conn)
+            conn.execute("INSERT INTO grades (name, sort_order) VALUES ('Grade 7', 1)")
+            gid = conn.execute("SELECT id FROM grades").fetchone()[0]
+            conn.execute("INSERT INTO subjects (grade_id, name) VALUES (?, 'Biology')", (gid,))
+            sid_s = conn.execute("SELECT id FROM subjects").fetchone()[0]
+            conn.execute("INSERT INTO books (subject_id, name) VALUES (?, 'ICSE Bio')", (sid_s,))
+            bid = conn.execute("SELECT id FROM books").fetchone()[0]
+            conn.execute("INSERT INTO canonical_chapters (book_id, chapter_name) VALUES (?, 'Circulatory System')", (bid,))
+            cid = conn.execute("SELECT id FROM canonical_chapters").fetchone()[0]
+            conn.commit()
+
+            reg_a = register_user(conn, email="j1@mimo.edu", password="password123", name="Jiya", grade="Grade 7")
+            reg_b = register_user(conn, email="j2@mimo.edu", password="password456", name="Kabir", grade="Grade 7")
+            stu_a = reg_a["profile"]["id"]
+            stu_b = reg_b["profile"]["id"]
+
+            conn.execute(
+                "INSERT INTO lesson_sessions (student_id, canonical_chapter_id, grade, subject, book, chapter, preferred_language) "
+                "VALUES (?, ?, 'Grade 7', 'Biology', 'ICSE Bio', 'Circulatory System', 'English')",
+                (stu_a, cid),
+            )
+            sess_a = conn.execute("SELECT last_insert_rowid()").fetchone()[0]
+            conn.execute(
+                "INSERT INTO lesson_sessions (student_id, canonical_chapter_id, grade, subject, book, chapter, preferred_language) "
+                "VALUES (?, ?, 'Grade 7', 'Biology', 'ICSE Bio', 'Circulatory System', 'English')",
+                (stu_b, cid),
+            )
+            sess_b = conn.execute("SELECT last_insert_rowid()").fetchone()[0]
+            conn.commit()
+
+            gw = LLMGateway(GatewayConfig(base_url=f"http://127.0.0.1:{port}", api_key="k"))
+
+            # 2. Journey generation, reuse & student isolation
+            ja = ensure_chapter_journey(conn, gw, student_id=stu_a, session_id=sess_a)
+            jb = ensure_chapter_journey(conn, gw, student_id=stu_b, session_id=sess_b)
+            self.assertEqual(journey_calls["count"], 1)
+            self.assertEqual(ja["journey"]["id"], jb["journey"]["id"])
+            self.assertEqual(ja["journey"]["topics"][0]["concepts"][0]["scene_3d"]["scene_type"], "heart")
+
+            # 3. Stage persistence
+            p_upd = update_journey_stage(
+                conn, student_id=stu_a, canonical_chapter_id=cid, stage="topic", topic_index=0, completed_topic_index=0
+            )
+            self.assertEqual(p_upd["current_stage"], "topic")
+            self.assertIn(0, p_upd["completed_topics"])
+
+            # 4. Mixed quizzes + adaptive mood + weak topics + final assessment streak
+            wrong_ev = evaluate_journey_quiz(
+                conn, gw, student_id=stu_a, session_id=sess_a, canonical_chapter_id=cid, topic_index=0,
+                question=ja["journey"]["topics"][0]["quiz"][0], student_answer="2",
+            )
+            self.assertFalse(wrong_ev["is_correct"])
+            self.assertEqual(wrong_ev["mascot_mood"], "encouraging")
+            self.assertEqual(wrong_ev["next_difficulty"], "easy")
+            self.assertIn(0, wrong_ev["weak_topics"])
+
+            match_ev = evaluate_journey_quiz(
+                conn, gw, student_id=stu_a, session_id=sess_a, canonical_chapter_id=cid, topic_index=0,
+                question={"question_type": "match", "prompt": "Match", "pairs": {"Atria": "Upper"}, "explanation": "OK"},
+                student_answer=json.dumps({"Atria": "Upper"}),
+                is_final_assessment=True,
+            )
+            self.assertTrue(match_ev["is_correct"])
+            self.assertEqual(match_ev["mascot_mood"], "celebrating")
+            streak_a = conn.execute("SELECT current_streak FROM student_profiles WHERE id = ?", (stu_a,)).fetchone()["current_streak"]
+            self.assertEqual(streak_a, 1)
+
+            # 5. Cross-student ownership rejected
+            with self.assertRaises(AuthError) as forb:
+                from mimo_curriculum.auth import AuthContext
+                assert_student_ownership(
+                    conn, AuthContext(student_id=stu_b, user_id=reg_b["user"]["id"], email="j2@mimo.edu", role="student", authenticated=True),
+                    table="lesson_sessions", record_id=sess_a,
+                )
+            self.assertEqual(forb.exception.status, 403)
+            self.assertEqual(conn.execute("PRAGMA foreign_key_check;").fetchall(), [])
+        finally:
+            conn.close()
+            srv.shutdown()
+
+    def test_mithi_v2_flash_hindi_tts_caching_and_fallback(self):
+        import base64
+        import io
+        import wave
+        from mimo_curriculum.voice_engine import (
+            GoogleCloudTTSProvider,
+            MithiTTSProvider,
+            VoiceEngine,
+        )
+
+        def make_wav_bytes(frames: int = 240) -> bytes:
+            buf = io.BytesIO()
+            with wave.open(buf, "wb") as w:
+                w.setnchannels(1)
+                w.setsampwidth(2)
+                w.setframerate(24000)
+                w.writeframes(b"\x00\x00" * frames)
+            return buf.getvalue()
+
+        mithi_calls = []
+        google_calls = []
+        state = {"mithi_down": False}
+
+        class MithiAndGoogleStubHandler(BaseHTTPRequestHandler):
+            def log_message(self, format, *args):
+                pass
+
+            def do_POST(self):
+                length = int(self.headers.get("Content-Length", "0"))
+                req = json.loads(self.rfile.read(length).decode("utf-8"))
+                if self.path == "/mithi/synthesize":
+                    if self.headers.get("Authorization") != "Bearer test-mithi-tok":
+                        self.send_response(401)
+                        self.end_headers()
+                        return
+                    if state["mithi_down"]:
+                        self.send_response(503)
+                        self.end_headers()
+                        self.wfile.write(b"space sleeping")
+                        return
+                    mithi_calls.append(req)
+                    wav = make_wav_bytes()
+                    self.send_response(200)
+                    self.send_header("Content-Type", "audio/wav")
+                    self.send_header("Content-Length", str(len(wav)))
+                    self.end_headers()
+                    self.wfile.write(wav)
+                    return
+
+                if self.path.startswith("/google"):
+                    google_calls.append(req)
+                    fake_mp3 = base64.b64encode(b"ID3GOOGLE").decode("ascii")
+                    body = json.dumps({"audioContent": fake_mp3}).encode("utf-8")
+                    self.send_response(200)
+                    self.send_header("Content-Type", "application/json")
+                    self.send_header("Content-Length", str(len(body)))
+                    self.end_headers()
+                    self.wfile.write(body)
+
+        srv = ThreadingHTTPServer(("127.0.0.1", 0), MithiAndGoogleStubHandler)
+        port = srv.server_address[1]
+        t = threading.Thread(target=srv.serve_forever, daemon=True)
+        t.start()
+
+        conn = get_connection(self.db_path)
+        try:
+            apply_migrations(conn)
+            mithi = MithiTTSProvider(endpoint=f"http://127.0.0.1:{port}/mithi", token="test-mithi-tok")
+            google = GoogleCloudTTSProvider(api_key="g-key", endpoint=f"http://127.0.0.1:{port}/google")
+            ve = VoiceEngine(providers=[mithi, google])
+
+            # 1. Status reports Mithi configured
+            status = ve.status_summary()
+            self.assertTrue(status["mithi_configured"])
+            self.assertEqual(status["active_providers"][0], "mithi_v2_flash")
+
+            # 2. Hindi + Hinglish mixed long text prefers Mithi, chunks properly, returns valid merged WAV
+            long_mixed = (
+                "नमस्ते! आज हम Human Heart के बारे में सीखेंगे। "
+                "दिल में 4 chambers होते हैं जो शरीर में blood pump करते हैं। " * 5
+            )
+            r1 = ve.synthesize(conn, text=long_mixed, language="Hindi", voice_id="vaidehi", lesson_version=1)
+            self.assertEqual(r1["provider"], "mithi_v2_flash")
+            self.assertEqual(r1["mime_type"], "audio/wav")
+            self.assertFalse(r1["cached"])
+            self.assertGreater(len(r1["chunks"]), 1)
+            raw_wav = base64.b64decode(r1["audio_base64"])
+            self.assertTrue(raw_wav.startswith(b"RIFF"))
+            self.assertEqual(mithi_calls[0]["lang"], "hi")
+            self.assertEqual(mithi_calls[0]["voice"], "vaidehi")
+            self.assertEqual(len(google_calls), 0)
+
+            # 3. Cache hit avoids calling Mithi again
+            prev_calls = len(mithi_calls)
+            r2 = ve.synthesize(conn, text=long_mixed, language="Hindi", voice_id="vaidehi", lesson_version=1)
+            self.assertTrue(r2["cached"])
+            self.assertEqual(len(mithi_calls), prev_calls)
+
+            # 4. Mithi 503 automatically falls back to Google Cloud TTS
+            state["mithi_down"] = True
+            r_fb = ve.synthesize(conn, text="अध्याय का सारांश।", language="Hindi", voice_id="nakul", lesson_version=2)
+            self.assertEqual(r_fb["provider"], "google_cloud_tts")
+            self.assertEqual(len(google_calls), 1)
+
+            # 5. Mithi 503 with no alternative cloud TTS -> honest browser_fallback
+            ve_only_mithi = VoiceEngine(providers=[mithi])
+            r_br = ve_only_mithi.synthesize(conn, text="अध्याय का सारांश।", language="Hindi", voice_id="vaidehi", lesson_version=3)
+            self.assertEqual(r_br["provider"], "browser_fallback")
+            self.assertTrue(r_br["fallback_to_browser"])
+            self.assertEqual(r_br["audio_base64"], "")
+        finally:
+            conn.close()
+            srv.shutdown()
+
+    def test_hindi_response_quality_repetition_guard_and_context(self):
+        from mimo_curriculum.language import check_and_clean_repetition
+        from mimo_curriculum.llm_gateway import GatewayConfig, LLMGateway, _provider_label
+        from mimo_curriculum.teaching_engine import TeachingEngine
+
+        # 1. Provider label supports Groq and Sarvam uniformly
+        self.assertEqual(_provider_label("https://api.groq.com/openai/v1"), "Groq")
+        self.assertEqual(_provider_label("https://api.sarvam.ai/v1"), "Sarvam")
+
+        # 2. Repetition guard strips meta-filler & duplicate sentences, preserves valid short emphasis
+        noisy = (
+            "ध्यान दो! "
+            "मैंने तुम्हें कहा था कि मैं तुम्हें इस विषय के बारे में सहायता करूं। "
+            "मैंने तुम्हें कहा था कि मैं तुम्हें इस विषय के बारे में सहायता करूं। "
+            "प्रकाश संश्लेषण (Photosynthesis) वह प्रक्रिया है जिससे पौधे अपना भोजन बनाते हैं। "
+            "प्रकाश संश्लेषण (Photosynthesis) वह प्रक्रिया है जिससे पौधे अपना भोजन बनाते हैं।"
+        )
+        cleaned, needs_retry, reason = check_and_clean_repetition(noisy)
+        self.assertTrue(needs_retry)
+        self.assertEqual(reason, "excessive_repetition")
+        self.assertIn("ध्यान दो!", cleaned)
+        self.assertNotIn("मैंने तुम्हें कहा था", cleaned)
+        self.assertEqual(cleaned.count("अपना भोजन बनाते हैं"), 1)
+
+        # 3. End-to-end TeachingEngine retry on repetition + conversation context + Hinglish prompt
+        seen_requests = []
+        call_idx = {"n": 0}
+
+        class HindiQualityStubHandler(BaseHTTPRequestHandler):
+            def log_message(self, format, *args):
+                pass
+
+            def do_GET(self):
+                body = json.dumps({"data": [{"id": "free/hindi-tutor:free"}]}).encode()
+                self.send_response(200)
+                self.send_header("Content-Type", "application/json")
+                self.send_header("Content-Length", str(len(body)))
+                self.end_headers()
+                self.wfile.write(body)
+
+            def do_POST(self):
+                length = int(self.headers.get("Content-Length", "0"))
+                req = json.loads(self.rfile.read(length).decode("utf-8"))
+                seen_requests.append(req)
+                call_idx["n"] += 1
+
+                # First call simulates repetitive meta-filler -> guard must retry automatically
+                if call_idx["n"] == 1:
+                    text = (
+                        "मैंने तुम्हें कहा था कि मैं तुम्हें इस विषय के बारे में सहायता करूं। "
+                        "मैंने तुम्हें कहा था कि मैं तुम्हें इस विषय के बारे में सहायता करूं।"
+                    )
+                else:
+                    text = (
+                        "चलो, इसे एक आसान उदाहरण से समझते हैं। "
+                        "घातांक (Exponent) बताता है कि किसी संख्या को खुद से कितनी बार गुणा करना है, जैसे 2^3 का मतलब 2 × 2 × 2 = 8 है।"
+                    )
+                body = json.dumps({"choices": [{"message": {"content": text}}]}, ensure_ascii=False).encode("utf-8")
+                self.send_response(200)
+                self.send_header("Content-Type", "application/json")
+                self.send_header("Content-Length", str(len(body)))
+                self.end_headers()
+                self.wfile.write(body)
+
+        srv = ThreadingHTTPServer(("127.0.0.1", 0), HindiQualityStubHandler)
+        port = srv.server_address[1]
+        t = threading.Thread(target=srv.serve_forever, daemon=True)
+        t.start()
+
+        conn = get_connection(self.db_path)
+        try:
+            apply_migrations(conn)
+            conn.execute("INSERT INTO chat_conversations (title, grade, subject, preferred_language) VALUES ('Maths Doubt', 'Grade 8', 'Maths', 'Hindi')")
+            conv_id = conn.execute("SELECT last_insert_rowid()").fetchone()[0]
+            conn.execute(
+                "INSERT INTO chat_messages (conversation_id, role, content) VALUES (?, 'student', 'मुझे घातांक समझ नहीं आया')",
+                (conv_id,),
+            )
+            conn.commit()
+
+            gw = LLMGateway(GatewayConfig(base_url=f"http://127.0.0.1:{port}", api_key="k"))
+            engine = TeachingEngine(gw)
+
+            res = engine.answer_tutor_question(
+                conn,
+                question="Exponents ko simple example se samjhao",
+                grade="Grade 8",
+                subject="Maths",
+                conversation_id=conv_id,
+            )
+            self.assertEqual(res["preferred_language"], "Hindi")
+            self.assertIn("घातांक (Exponent)", res["reply"])
+            self.assertNotIn("मैंने तुम्हें कहा था", res["reply"])
+            # First attempt was rejected for meta-filler, second succeeded -> 2 POST calls
+            self.assertEqual(len(seen_requests), 2)
+            # Conversation history was included in messages
+            roles_sent = [m["role"] for m in seen_requests[1]["messages"]]
+            self.assertIn("user", roles_sent)
+            self.assertTrue(any("मुझे घातांक समझ नहीं आया" in m["content"] for m in seen_requests[1]["messages"]))
+        finally:
+            conn.close()
+            srv.shutdown()
+
 
 if __name__ == "__main__":
     unittest.main()

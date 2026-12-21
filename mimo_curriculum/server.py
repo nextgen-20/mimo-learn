@@ -24,6 +24,11 @@ from mimo_curriculum.auth import (
     register_user,
     resolve_auth_context,
 )
+from mimo_curriculum.chapter_engine import (
+    ensure_chapter_journey,
+    evaluate_journey_quiz,
+    update_journey_stage,
+)
 from mimo_curriculum.db import apply_migrations, get_connection
 from mimo_curriculum.lesson_planner import bump_master_lesson_version
 from mimo_curriculum.llm_gateway import LLMGateway, ProviderUnavailableError
@@ -189,6 +194,51 @@ class MimoHandler(BaseHTTPRequestHandler):
                     return self._send_json(exc.status, {"error": exc.message, "code": exc.code})
                 except Exception as exc:
                     return self._send_json(404, {"error": str(exc)})
+
+            if path == "/api/chapter-journey":
+                sid = qs.get("session_id")
+                if not sid or not sid.isdigit():
+                    return self._send_json(400, {"error": "Missing or invalid session_id"})
+                try:
+                    auth = resolve_auth_context(conn, self.headers)
+                    sess_row = assert_student_ownership(conn, auth, table="lesson_sessions", record_id=int(sid))
+                    chap_id = int(sess_row["canonical_chapter_id"])
+                    lang = sess_row["preferred_language"] or "English"
+                    existing = conn.execute(
+                        "SELECT * FROM chapter_journeys WHERE canonical_chapter_id = ? "
+                        "AND language = ? AND is_active = 1 AND status = 'ready' "
+                        "ORDER BY journey_version DESC LIMIT 1",
+                        (chap_id, lang),
+                    ).fetchone()
+                    if not existing:
+                        return self._send_json(200, {"journey": None, "progress": None})
+                    prog_row = conn.execute(
+                        "SELECT * FROM student_chapter_progress WHERE student_id = ? AND canonical_chapter_id = ?",
+                        (auth.student_id, chap_id),
+                    ).fetchone()
+                    prog = None
+                    if prog_row:
+                        prog = dict(prog_row)
+                        prog["completed_topics"] = json.loads(prog.pop("completed_topics_json", "[]"))
+                        prog["topic_scores"] = json.loads(prog.pop("topic_scores_json", "{}"))
+                        prog["weak_topics"] = json.loads(prog.pop("weak_topics_json", "[]"))
+                    return self._send_json(200, {
+                        "journey": {
+                            "id": existing["id"],
+                            "canonical_chapter_id": chap_id,
+                            "curriculum_version": existing["curriculum_version"],
+                            "journey_version": existing["journey_version"],
+                            "language": existing["language"],
+                            "model_used": existing["model_used"],
+                            "intro": json.loads(existing["intro_json"]),
+                            "topics": json.loads(existing["topics_json"]),
+                            "revision": json.loads(existing["revision_json"]),
+                            "assessment": json.loads(existing["assessment_json"]),
+                        },
+                        "progress": prog,
+                    })
+                except AuthError as exc:
+                    return self._send_json(exc.status, {"error": exc.message, "code": exc.code})
 
             if path == "/api/current-affairs":
                 grade = qs.get("grade")
@@ -540,6 +590,66 @@ class MimoHandler(BaseHTTPRequestHandler):
                     return self._send_json(200, result)
                 except ProviderUnavailableError as exc:
                     return self._send_json(503, {"error": exc.message, "code": exc.code, "retryable": exc.retryable})
+
+            if path == "/api/chapter-journey/generate":
+                sid = body.get("session_id")
+                if not sid:
+                    return self._send_json(400, {"error": "Missing session_id"})
+                try:
+                    auth = resolve_auth_context(conn, self.headers)
+                    assert_student_ownership(conn, auth, table="lesson_sessions", record_id=int(sid))
+                    return self._send_json(200, ensure_chapter_journey(conn, GATEWAY, student_id=auth.student_id, session_id=int(sid)))
+                except AuthError as exc:
+                    return self._send_json(exc.status, {"error": exc.message, "code": exc.code})
+                except ProviderUnavailableError as exc:
+                    return self._send_json(503, {"error": exc.message, "code": exc.code, "retryable": exc.retryable})
+
+            if path == "/api/chapter-journey/stage":
+                sid = body.get("session_id")
+                stage = body.get("stage")
+                if not sid or not stage:
+                    return self._send_json(400, {"error": "Missing session_id or stage"})
+                try:
+                    auth = resolve_auth_context(conn, self.headers)
+                    sess_row = assert_student_ownership(conn, auth, table="lesson_sessions", record_id=int(sid))
+                    prog = update_journey_stage(
+                        conn,
+                        student_id=auth.student_id,
+                        canonical_chapter_id=int(sess_row["canonical_chapter_id"]),
+                        stage=str(stage),
+                        topic_index=int(body.get("topic_index") or 0),
+                        completed_topic_index=body.get("completed_topic_index"),
+                    )
+                    return self._send_json(200, {"progress": prog})
+                except AuthError as exc:
+                    return self._send_json(exc.status, {"error": exc.message, "code": exc.code})
+                except ValueError as exc:
+                    return self._send_json(400, {"error": str(exc)})
+
+            if path == "/api/chapter-journey/quiz":
+                sid = body.get("session_id")
+                question = body.get("question")
+                ans = (body.get("answer") or "").strip()
+                if not sid or not isinstance(question, dict) or not ans:
+                    return self._send_json(400, {"error": "Missing session_id, question, or answer"})
+                try:
+                    auth = resolve_auth_context(conn, self.headers)
+                    sess_row = assert_student_ownership(conn, auth, table="lesson_sessions", record_id=int(sid))
+                    res = evaluate_journey_quiz(
+                        conn,
+                        GATEWAY,
+                        student_id=auth.student_id,
+                        session_id=int(sid),
+                        canonical_chapter_id=int(sess_row["canonical_chapter_id"]),
+                        topic_index=int(body.get("topic_index") or 0),
+                        question=question,
+                        student_answer=ans,
+                        difficulty=str(body.get("difficulty") or "medium"),
+                        is_final_assessment=bool(body.get("is_final_assessment", False)),
+                    )
+                    return self._send_json(200, res)
+                except AuthError as exc:
+                    return self._send_json(exc.status, {"error": exc.message, "code": exc.code})
 
             if path == "/api/master-lessons/regenerate":
                 admin_token = os.environ.get("MIMO_ADMIN_TOKEN", "")
@@ -1046,6 +1156,66 @@ class MimoHandler(BaseHTTPRequestHandler):
                 except ProviderUnavailableError as exc:
                     return self._send_json(503, {"error": exc.message, "code": exc.code, "retryable": exc.retryable})
 
+            if path == "/api/chapter-journey/generate":
+                sid = body.get("session_id")
+                if not sid:
+                    return self._send_json(400, {"error": "Missing session_id"})
+                try:
+                    auth = resolve_auth_context(conn, self.headers)
+                    assert_student_ownership(conn, auth, table="lesson_sessions", record_id=int(sid))
+                    return self._send_json(200, ensure_chapter_journey(conn, GATEWAY, student_id=auth.student_id, session_id=int(sid)))
+                except AuthError as exc:
+                    return self._send_json(exc.status, {"error": exc.message, "code": exc.code})
+                except ProviderUnavailableError as exc:
+                    return self._send_json(503, {"error": exc.message, "code": exc.code, "retryable": exc.retryable})
+
+            if path == "/api/chapter-journey/stage":
+                sid = body.get("session_id")
+                stage = body.get("stage")
+                if not sid or not stage:
+                    return self._send_json(400, {"error": "Missing session_id or stage"})
+                try:
+                    auth = resolve_auth_context(conn, self.headers)
+                    sess_row = assert_student_ownership(conn, auth, table="lesson_sessions", record_id=int(sid))
+                    prog = update_journey_stage(
+                        conn,
+                        student_id=auth.student_id,
+                        canonical_chapter_id=int(sess_row["canonical_chapter_id"]),
+                        stage=str(stage),
+                        topic_index=int(body.get("topic_index") or 0),
+                        completed_topic_index=body.get("completed_topic_index"),
+                    )
+                    return self._send_json(200, {"progress": prog})
+                except AuthError as exc:
+                    return self._send_json(exc.status, {"error": exc.message, "code": exc.code})
+                except ValueError as exc:
+                    return self._send_json(400, {"error": str(exc)})
+
+            if path == "/api/chapter-journey/quiz":
+                sid = body.get("session_id")
+                question = body.get("question")
+                ans = (body.get("answer") or "").strip()
+                if not sid or not isinstance(question, dict) or not ans:
+                    return self._send_json(400, {"error": "Missing session_id, question, or answer"})
+                try:
+                    auth = resolve_auth_context(conn, self.headers)
+                    sess_row = assert_student_ownership(conn, auth, table="lesson_sessions", record_id=int(sid))
+                    res = evaluate_journey_quiz(
+                        conn,
+                        GATEWAY,
+                        student_id=auth.student_id,
+                        session_id=int(sid),
+                        canonical_chapter_id=int(sess_row["canonical_chapter_id"]),
+                        topic_index=int(body.get("topic_index") or 0),
+                        question=question,
+                        student_answer=ans,
+                        difficulty=str(body.get("difficulty") or "medium"),
+                        is_final_assessment=bool(body.get("is_final_assessment", False)),
+                    )
+                    return self._send_json(200, res)
+                except AuthError as exc:
+                    return self._send_json(exc.status, {"error": exc.message, "code": exc.code})
+
             if path == "/api/master-lessons/regenerate":
                 admin_token = os.environ.get("MIMO_ADMIN_TOKEN", "")
                 req_admin = self.headers.get("X-Admin-Token", "")
@@ -1326,6 +1496,66 @@ class MimoHandler(BaseHTTPRequestHandler):
                     return self._send_json(200, result)
                 except ProviderUnavailableError as exc:
                     return self._send_json(503, {"error": exc.message, "code": exc.code, "retryable": exc.retryable})
+
+            if path == "/api/chapter-journey/generate":
+                sid = body.get("session_id")
+                if not sid:
+                    return self._send_json(400, {"error": "Missing session_id"})
+                try:
+                    auth = resolve_auth_context(conn, self.headers)
+                    assert_student_ownership(conn, auth, table="lesson_sessions", record_id=int(sid))
+                    return self._send_json(200, ensure_chapter_journey(conn, GATEWAY, student_id=auth.student_id, session_id=int(sid)))
+                except AuthError as exc:
+                    return self._send_json(exc.status, {"error": exc.message, "code": exc.code})
+                except ProviderUnavailableError as exc:
+                    return self._send_json(503, {"error": exc.message, "code": exc.code, "retryable": exc.retryable})
+
+            if path == "/api/chapter-journey/stage":
+                sid = body.get("session_id")
+                stage = body.get("stage")
+                if not sid or not stage:
+                    return self._send_json(400, {"error": "Missing session_id or stage"})
+                try:
+                    auth = resolve_auth_context(conn, self.headers)
+                    sess_row = assert_student_ownership(conn, auth, table="lesson_sessions", record_id=int(sid))
+                    prog = update_journey_stage(
+                        conn,
+                        student_id=auth.student_id,
+                        canonical_chapter_id=int(sess_row["canonical_chapter_id"]),
+                        stage=str(stage),
+                        topic_index=int(body.get("topic_index") or 0),
+                        completed_topic_index=body.get("completed_topic_index"),
+                    )
+                    return self._send_json(200, {"progress": prog})
+                except AuthError as exc:
+                    return self._send_json(exc.status, {"error": exc.message, "code": exc.code})
+                except ValueError as exc:
+                    return self._send_json(400, {"error": str(exc)})
+
+            if path == "/api/chapter-journey/quiz":
+                sid = body.get("session_id")
+                question = body.get("question")
+                ans = (body.get("answer") or "").strip()
+                if not sid or not isinstance(question, dict) or not ans:
+                    return self._send_json(400, {"error": "Missing session_id, question, or answer"})
+                try:
+                    auth = resolve_auth_context(conn, self.headers)
+                    sess_row = assert_student_ownership(conn, auth, table="lesson_sessions", record_id=int(sid))
+                    res = evaluate_journey_quiz(
+                        conn,
+                        GATEWAY,
+                        student_id=auth.student_id,
+                        session_id=int(sid),
+                        canonical_chapter_id=int(sess_row["canonical_chapter_id"]),
+                        topic_index=int(body.get("topic_index") or 0),
+                        question=question,
+                        student_answer=ans,
+                        difficulty=str(body.get("difficulty") or "medium"),
+                        is_final_assessment=bool(body.get("is_final_assessment", False)),
+                    )
+                    return self._send_json(200, res)
+                except AuthError as exc:
+                    return self._send_json(exc.status, {"error": exc.message, "code": exc.code})
 
             if path == "/api/master-lessons/regenerate":
                 admin_token = os.environ.get("MIMO_ADMIN_TOKEN", "")

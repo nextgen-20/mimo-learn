@@ -94,7 +94,7 @@ export function HomePage({
       </section>
 
       {error && (
-        <div className="card" style={{ borderColor: '#F5B8C8', background: '#FFF5F8' }}>
+        <div className="card" style={{ borderColor: 'rgba(244, 63, 94, 0.45)', background: 'var(--surface-error)' }}>
           <strong>Could not load curriculum:</strong> {error}
         </div>
       )}
@@ -102,7 +102,7 @@ export function HomePage({
       <div className="home-layout">
         <div style={{ display: 'flex', flexDirection: 'column', gap: 22 }}>
           {/* B. Primary Action — Continue Learning */}
-          <section className="card" style={{ borderColor: '#D6CAFA', background: '#FCFAFF' }}>
+          <section className="card" style={{ borderColor: 'var(--border-glow)', background: 'var(--surface)' }}>
             <div className="section-title">
               <span>Continue Learning</span>
             </div>
@@ -114,9 +114,9 @@ export function HomePage({
                   alignItems: 'center',
                   justifyContent: 'space-between',
                   gap: 14,
-                  background: '#FFFFFF',
+                  background: 'var(--surface-sub)',
                   padding: 16,
-                  borderRadius: 16,
+                  borderRadius: 12,
                   border: '1px solid var(--border)',
                 }}
               >
@@ -212,8 +212,8 @@ export function HomePage({
                       justifyContent: 'space-between',
                       gap: 12,
                       padding: '10px 12px',
-                      borderRadius: 14,
-                      background: '#F8F7FF',
+                      borderRadius: 12,
+                      background: 'var(--surface-sub)',
                       border: '1px solid var(--border)',
                     }}
                   >
@@ -263,7 +263,7 @@ export function HomePage({
         {/* Right Contextual Panel */}
         <aside style={{ display: 'flex', flexDirection: 'column', gap: 18 }}>
           {/* E. Daily Mission */}
-          <div className="card" style={{ background: '#FFFDF5', borderColor: '#F6E6A9' }}>
+          <div className="card" style={{ background: 'var(--surface-warn)', borderColor: 'rgba(245, 158, 11, 0.35)' }}>
             <div className="section-title" style={{ marginBottom: 8 }}>
               <span>Daily Mission</span>
               <span className="badge badge-yellow">Today</span>

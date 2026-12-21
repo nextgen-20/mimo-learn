@@ -7,7 +7,13 @@ export type NavTab =
   | 'rewards'
   | 'profile'
 
-export type MascotMood = 'teaching' | 'celebrating' | 'thinking' | 'explaining'
+export type MascotMood =
+  | 'teaching'
+  | 'listening'
+  | 'thinking'
+  | 'encouraging'
+  | 'celebrating'
+  | 'explaining'
 
 export interface HealthStatus {
   ok: boolean
@@ -385,10 +391,15 @@ export interface Scene3DObject {
 
 export interface Scene3DSpec {
   title: string
-  subject_domain: string
+  subject_domain?: string
+  scene_type?: string
   description?: string
+  caption?: string
   camera_position: [number, number, number]
   focus_target?: [number, number, number]
+  segment_duration_sec?: number
+  animate?: 'none' | 'orbit' | 'pulse' | 'flow'
+  highlight_sequence?: Array<{ object_id: string; label: string; caption: string }>
   objects: Scene3DObject[]
 }
 
@@ -416,6 +427,7 @@ export interface AuthResponse {
 
 export interface VoiceStatus {
   cloud_configured: boolean
+  mithi_configured?: boolean
   active_providers: string[]
   fallback_provider: string
   stt_configured: boolean
@@ -450,4 +462,91 @@ export interface VoiceSynthesizeResponse {
   unsupported_language?: boolean
   fallback_message: string
   cached: boolean
+}
+
+export interface JourneyQuestion {
+  topic_index?: number
+  question_type: 'mcq' | 'true_false' | 'match' | 'short_answer' | 'application'
+  prompt: string
+  options?: string[]
+  pairs?: Record<string, string>
+  correct_answer?: string
+  expected_points?: string
+  explanation?: string
+  difficulty?: 'easy' | 'medium' | 'hard'
+}
+
+export interface JourneyConcept {
+  title: string
+  explanation: string
+  real_world_example: string
+  visual_medium: string
+  medium_reason?: string
+  duration_sec?: number
+  diagram_nodes?: string[]
+  scene_3d?: Scene3DSpec | null
+  narration_segments?: Array<{
+    caption: string
+    highlighted_terms?: string[]
+    duration_sec?: number
+  }>
+  understanding_check?: {
+    prompt: string
+    expected_points?: string
+  }
+}
+
+export interface JourneyTopic {
+  topic_order: number
+  title: string
+  opening_question: string
+  concepts: JourneyConcept[]
+  quiz: JourneyQuestion[]
+}
+
+export interface ChapterJourney {
+  id: number
+  canonical_chapter_id: number
+  curriculum_version: number
+  journey_version: number
+  language: string
+  model_used: string
+  intro: {
+    what_about: string
+    why_learn: string
+    outcomes: string[]
+    real_world_connection: string
+    narration: string
+  }
+  topics: JourneyTopic[]
+  revision: {
+    summary: string
+    key_definitions: string[]
+    key_formulas: string[]
+  }
+  assessment: JourneyQuestion[]
+}
+
+export interface StudentChapterProgress {
+  id: number
+  student_id: number
+  canonical_chapter_id: number
+  journey_id: number
+  current_stage: 'intro' | 'topic' | 'topic_quiz' | 'revision' | 'assessment' | 'completed'
+  current_topic_index: number
+  completed_topics: number[]
+  topic_scores: Record<string, { correct: number; total: number }>
+  weak_topics: number[]
+  assessment_score: number | null
+  assessment_completed: number
+}
+
+export interface JourneyQuizResult {
+  is_correct: boolean
+  feedback: string
+  mascot_mood: MascotMood
+  next_difficulty: string
+  suggest_reexplain: boolean
+  topic_scores: Record<string, { correct: number; total: number }>
+  weak_topics: number[]
 }

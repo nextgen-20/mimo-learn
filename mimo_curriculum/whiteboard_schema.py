@@ -33,6 +33,10 @@ ALLOWED_SCENE_TYPES = {
     "molecule",
     "atom",
     "cell_biology",
+    "plant_cell",
+    "heart",
+    "digestive_system",
+    "solar_system",
     "physics_vector",
     "earth_layers",
 }
@@ -158,11 +162,33 @@ def validate_scene_3d(raw: Any) -> Optional[dict]:
     if not objects:
         return None
 
+    dur = raw.get("segment_duration_sec", 14)
+    try:
+        seg_dur = max(6, min(60, int(dur)))
+    except (TypeError, ValueError):
+        seg_dur = 14
+
+    anim = str(raw.get("animate") or "none").strip().lower()
+    if anim not in ("none", "orbit", "pulse", "flow"):
+        anim = "none"
+
+    seq = []
+    for step in (raw.get("highlight_sequence") or [])[:12]:
+        if isinstance(step, dict) and step.get("object_id"):
+            seq.append({
+                "object_id": _safe_str(step["object_id"], 48),
+                "label": _safe_str(step.get("label"), 64),
+                "caption": _safe_str(step.get("caption"), 180),
+            })
+
     return {
         "scene_type": stype,
         "title": _safe_str(raw.get("title"), 120) or "3D Visual Model",
         "caption": _safe_str(raw.get("caption"), 240),
         "camera_position": _safe_vec3(raw.get("camera_position"), [0.0, 2.2, 5.2]),
+        "segment_duration_sec": seg_dur,
+        "animate": anim,
+        "highlight_sequence": seq,
         "objects": objects,
     }
 

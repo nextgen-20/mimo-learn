@@ -74,8 +74,8 @@ export function AppShell({
           className="card"
           style={{
             padding: 14,
-            background: '#F4F0FF',
-            borderColor: '#E1D9FA',
+            background: 'var(--surface-sub)',
+            borderColor: 'var(--border)',
             boxShadow: 'none',
           }}
         >

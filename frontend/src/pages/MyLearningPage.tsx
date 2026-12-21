@@ -67,8 +67,8 @@ export function MyLearningPage({ summary, onResumeSession, onNavigate }: MyLearn
                   justifyContent: 'space-between',
                   gap: 12,
                   padding: 14,
-                  borderRadius: 16,
-                  background: '#F8F7FF',
+                  borderRadius: 12,
+                  background: 'var(--surface-sub)',
                   border: '1px solid var(--border)',
                 }}
               >

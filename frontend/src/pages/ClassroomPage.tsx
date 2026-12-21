@@ -16,6 +16,7 @@ import {
   Volume2,
 } from 'lucide-react'
 import { mimoApi } from '../api/client'
+import { ChapterJourneyPlayer } from '../components/ChapterJourneyPlayer'
 import { MimoMascot } from '../components/MimoMascot'
 import { ResourceIcon } from '../components/ResourceIcon'
 import { SlideRenderer } from '../components/SlideRenderer'
@@ -66,6 +67,7 @@ export function ClassroomPage({
   const [savedSlideIndex, setSavedSlideIndex] = useState<number | null>(null)
   const [hintText, setHintText] = useState<string | null>(null)
   const [activeLang, setActiveLang] = useState<string>('English')
+  const [classroomView, setClassroomView] = useState<'journey' | 'slides'>('journey')
 
   // TTS state
   const [ttsState, setTtsState] = useState<'idle' | 'playing' | 'paused'>('idle')
@@ -125,6 +127,7 @@ export function ClassroomPage({
       .then((res) => setResources(res.resources))
       .catch(() => setResources([]))
 
+    if (classroomView !== 'slides') return
     mimoApi
       .getSlideClassroom(session.id)
       .then((bundle) => {
@@ -136,7 +139,7 @@ export function ClassroomPage({
         }
       })
       .catch(() => {})
-  }, [session?.id])
+  }, [session?.id, classroomView])
 
   if (!session || !outline) {
     return (
@@ -360,14 +363,34 @@ export function ClassroomPage({
         </div>
 
         <div style={{ display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
-          <button
-            type="button"
-            className="btn btn-ghost"
-            onClick={() => setOutlineOpen((v) => !v)}
-          >
-            <List size={16} />
-            <span>Outline ({slides.length})</span>
-          </button>
+          <div style={{ display: 'inline-flex', background: 'var(--bg)', padding: 4, borderRadius: 12, gap: 4 }}>
+            <button
+              type="button"
+              className={`btn ${classroomView === 'journey' ? 'btn-primary' : 'btn-ghost'}`}
+              style={{ minHeight: 34, padding: '4px 12px', fontSize: '0.82rem' }}
+              onClick={() => setClassroomView('journey')}
+            >
+              Chapter Journey
+            </button>
+            <button
+              type="button"
+              className={`btn ${classroomView === 'slides' ? 'btn-primary' : 'btn-ghost'}`}
+              style={{ minHeight: 34, padding: '4px 12px', fontSize: '0.82rem' }}
+              onClick={() => setClassroomView('slides')}
+            >
+              Slide & Whiteboard
+            </button>
+          </div>
+          {classroomView === 'slides' && (
+            <button
+              type="button"
+              className="btn btn-ghost"
+              onClick={() => setOutlineOpen((v) => !v)}
+            >
+              <List size={16} />
+              <span>Outline ({slides.length})</span>
+            </button>
+          )}
           <button
             type="button"
             className="btn btn-ghost"
@@ -435,8 +458,21 @@ export function ClassroomPage({
       {/* Main Classroom Grid */}
       <div className="classroom-grid">
         <section className="whiteboard">
-          {/* Teacher & Voice Narration Controls */}
-          <div
+          {classroomView === 'journey' ? (
+            <ChapterJourneyPlayer
+              sessionId={session.id}
+              chapterTitle={session.chapter}
+              language={activeLang}
+              voiceURI={selectedVoice}
+              speechRate={speechRate}
+              onCompleted={() => {
+                onSessionUpdated({ ...session, status: 'completed' })
+              }}
+            />
+          ) : (
+            <>
+              {/* Teacher & Voice Narration Controls */}
+              <div
             style={{
               display: 'flex',
               flexWrap: 'wrap',
@@ -540,7 +576,7 @@ export function ClassroomPage({
           )}
 
           {generatingLesson && (
-            <div className="card" style={{ background: '#F8F7FF' }}>
+            <div className="card" style={{ background: 'var(--surface-sub)' }}>
               Planning topics, teaching slides, and interactive questions with Mimo...
             </div>
           )}
@@ -598,8 +634,8 @@ export function ClassroomPage({
               hintText={hintText}
             />
           ) : !generatingLesson ? (
-            <div style={{ padding: 18, borderRadius: 16, background: '#FFFDF5', border: '1px solid #F6E6A9', display: 'flex', flexDirection: 'column', gap: 10 }}>
-              <div style={{ display: 'flex', alignItems: 'center', gap: 8, fontWeight: 900, color: '#7C5800' }}>
+            <div style={{ padding: 18, borderRadius: 14, background: 'var(--surface-warn)', border: '1px solid rgba(245, 158, 11, 0.35)', display: 'flex', flexDirection: 'column', gap: 10 }}>
+              <div style={{ display: 'flex', alignItems: 'center', gap: 8, fontWeight: 900, color: '#FDE68A' }}>
                 <Lock size={18} />
                 <span>
                   {llmStatus?.configured === false
@@ -620,6 +656,8 @@ export function ClassroomPage({
               </button>
             </div>
           ) : null}
+            </>
+          )}
 
           {session.status === 'completed' && (
             <div style={{ padding: 14, borderRadius: 14, background: 'var(--mint)', color: '#176B45', fontWeight: 800 }}>
