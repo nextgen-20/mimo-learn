@@ -1,12 +1,14 @@
-import { useEffect, useState } from 'react'
+import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import {
+  AlertCircle,
+  ArrowLeft,
+  Check,
   CheckCircle2,
   ChevronLeft,
   ChevronRight,
   Clock,
-  List,
-  Lock,
-  MessageSquare,
+  ListOrdered,
+  MessageCircle,
   Pause,
   Play,
   RotateCcw,
@@ -14,14 +16,16 @@ import {
   Sparkles,
   Square,
   Volume2,
+  X,
 } from 'lucide-react'
 import { mimoApi } from '../api/client'
 import { MimoMascot } from '../components/MimoMascot'
 import { ResourceIcon } from '../components/ResourceIcon'
+import { RichText } from '../components/RichText'
 import { SlideRenderer } from '../components/SlideRenderer'
-import { WhiteboardRenderer } from '../components/WhiteboardRenderer'
-import { ttsEngine, type TtsVoiceInfo } from '../tts/ttsEngine'
+import { splitSentences, ttsEngine, type TtsVoiceInfo } from '../tts/ttsEngine'
 import type {
+  ChapterItem,
   ChapterLesson,
   ChapterOutline,
   LessonSession,
@@ -33,27 +37,45 @@ import type {
   WhiteboardPayload,
 } from '../types/mimo'
 
+// The AI whiteboard (and, inside it, three.js) is only fetched when a student opens it.
+const WhiteboardRenderer = lazy(() =>
+  import('../components/WhiteboardRenderer').then((m) => ({ default: m.WhiteboardRenderer }))
+)
+
 interface ClassroomPageProps {
   session: LessonSession | null
   outline: ChapterOutline | null
   onSessionUpdated: (sess: LessonSession) => void
   onNavigate: (tab: NavTab) => void
+  onStartLesson?: (params: {
+    grade: string
+    subject: string
+    book: string
+    chapter: string
+    chapter_number?: string
+    mode?: 'lesson' | 'revision'
+  }) => Promise<void> | void
 }
 
-export function ClassroomPage({
-  session,
-  outline,
-  onSessionUpdated,
-  onNavigate,
-}: ClassroomPageProps) {
-  const [drawerOpen, setDrawerOpen] = useState(false)
-  const [outlineOpen, setOutlineOpen] = useState(false)
+interface QaItem {
+  q: string
+  a: string
+}
+
+const isDesktop = () => typeof window !== 'undefined' && window.matchMedia('(min-width: 1024px)').matches
+
+export function ClassroomPage({ session, outline, onSessionUpdated, onNavigate, onStartLesson }: ClassroomPageProps) {
+  const [railOpen, setRailOpen] = useState<boolean>(isDesktop)
+  const [tutorOpen, setTutorOpen] = useState(false)
   const [question, setQuestion] = useState('')
-  const [qaLog, setQaLog] = useState<Array<{ q: string; a: string }>>([])
+  const [qaLog, setQaLog] = useState<QaItem[]>([])
   const [asking, setAsking] = useState(false)
+  const [askError, setAskError] = useState<string | null>(null)
   const [saving, setSaving] = useState(false)
+  const [actionError, setActionError] = useState<string | null>(null)
   const [resources, setResources] = useState<ResourceItem[]>([])
   const [llmStatus, setLlmStatus] = useState<LLMStatus | null>(null)
+  const [siblings, setSiblings] = useState<ChapterItem[]>([])
 
   const [lesson, setLesson] = useState<ChapterLesson | null>(null)
   const [slides, setSlides] = useState<LessonSlide[]>([])
@@ -67,13 +89,15 @@ export function ClassroomPage({
   const [hintText, setHintText] = useState<string | null>(null)
   const [activeLang, setActiveLang] = useState<string>('English')
 
-  // TTS state
   const [ttsState, setTtsState] = useState<'idle' | 'playing' | 'paused'>('idle')
   const [activeSentence, setActiveSentence] = useState<number | null>(null)
   const [ttsError, setTtsError] = useState<string | null>(null)
   const [voices, setVoices] = useState<TtsVoiceInfo[]>([])
   const [selectedVoice, setSelectedVoice] = useState<string>('')
   const [speechRate, setSpeechRate] = useState<number>(1.0)
+  const [showVoiceOptions, setShowVoiceOptions] = useState(false)
+
+  const stageRef = useRef<HTMLDivElement>(null)
 
   useEffect(() => {
     mimoApi.getLlmStatus().then(setLlmStatus).catch(() => {})
@@ -90,40 +114,57 @@ export function ClassroomPage({
     if (session?.preferred_language) setActiveLang(session.preferred_language)
   }, [session?.id, session?.preferred_language])
 
-  const loadOrGenerateSlides = (sessionId: number) => {
-    setGeneratingLesson(true)
-    setProviderNotice(null)
-    mimoApi
-      .generateSlideLesson(sessionId)
-      .then((bundle) => {
-        setLesson(bundle.lesson)
-        setSlides(bundle.slides)
-        setAttempts(bundle.attempts)
-        onSessionUpdated(bundle.session)
-      })
-      .catch((err) => {
-        setProviderNotice(err.message || 'AI Teaching Engine is currently unavailable.')
-      })
-      .finally(() => setGeneratingLesson(false))
-  }
+  // The player owns the whole viewport while a lesson is open.
+  useEffect(() => {
+    if (!session) return
+    const prev = document.body.style.overflow
+    document.body.style.overflow = 'hidden'
+    return () => {
+      document.body.style.overflow = prev
+    }
+  }, [session])
+
+  const loadOrGenerateSlides = useCallback(
+    (sessionId: number) => {
+      setGeneratingLesson(true)
+      setProviderNotice(null)
+      mimoApi
+        .generateSlideLesson(sessionId)
+        .then((bundle) => {
+          setLesson(bundle.lesson)
+          setSlides(bundle.slides)
+          setAttempts(bundle.attempts)
+          onSessionUpdated(bundle.session)
+        })
+        .catch((err) => {
+          setProviderNotice(err.message || 'The AI teaching engine is currently unavailable.')
+        })
+        .finally(() => setGeneratingLesson(false))
+    },
+    [onSessionUpdated]
+  )
 
   useEffect(() => {
     if (!session) {
       setResources([])
       setLesson(null)
       setSlides([])
+      setSiblings([])
       return
     }
+    setLiveVisual(null)
+    setSavedSlideIndex(null)
+    setActionError(null)
+
     mimoApi
-      .getChapterDetail(
-        session.grade,
-        session.subject,
-        session.book,
-        session.chapter,
-        session.chapter_number
-      )
+      .getChapterDetail(session.grade, session.subject, session.book, session.chapter, session.chapter_number)
       .then((res) => setResources(res.resources))
       .catch(() => setResources([]))
+
+    mimoApi
+      .getChapters(session.grade, session.subject, session.book)
+      .then((res) => setSiblings(res.chapters))
+      .catch(() => setSiblings([]))
 
     mimoApi
       .getSlideClassroom(session.id)
@@ -131,32 +172,33 @@ export function ClassroomPage({
         setLesson(bundle.lesson)
         setSlides(bundle.slides)
         setAttempts(bundle.attempts)
-        if (!bundle.lesson || bundle.slides.length === 0) {
-          loadOrGenerateSlides(session.id)
-        }
+        if (!bundle.lesson || bundle.slides.length === 0) loadOrGenerateSlides(session.id)
       })
       .catch(() => {})
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [session?.id])
 
-  if (!session || !outline) {
-    return (
-      <div className="card" style={{ textAlign: 'center', padding: 36, display: 'flex', flexDirection: 'column', alignItems: 'center', gap: 14 }}>
-        <MimoMascot mood="teaching" size={96} />
-        <h1 className="page-title">Mimo 1-on-1 Classroom</h1>
-        <p className="muted" style={{ maxWidth: 460 }}>
-          Choose any chapter in <strong>Explore</strong> (or resume a saved lesson from <strong>Home</strong>) to start an interactive 1-on-1 lesson with slides and voice narration.
-        </p>
-        <button type="button" className="btn btn-primary" onClick={() => onNavigate('explore')}>
-          Browse Chapters
-        </button>
-      </div>
-    )
-  }
-
-  const totalSlides = Math.max(slides.length || session.total_steps, 1)
-  const slideIndex = Math.min(session.current_slide_index ?? session.current_step_index ?? 0, totalSlides - 1)
+  const totalSlides = Math.max(slides.length || session?.total_steps || 1, 1)
+  const slideIndex = session
+    ? Math.min(session.current_slide_index ?? session.current_step_index ?? 0, totalSlides - 1)
+    : 0
   const currentSlide = slides[slideIndex] || null
-  const completedSlides = session.completed_slides || []
+  const completedSlides = session?.completed_slides || []
+
+  const sentences = useMemo(() => splitSentences(currentSlide?.narration_text || ''), [currentSlide?.narration_text])
+
+  const chapterPos = useMemo(() => {
+    if (!session) return { prev: null as ChapterItem | null, next: null as ChapterItem | null }
+    const i = siblings.findIndex((c) => c.chapter_name === session.chapter)
+    if (i < 0) return { prev: null, next: null }
+    return { prev: siblings[i - 1] || null, next: siblings[i + 1] || null }
+  }, [siblings, session])
+
+  const stopNarration = useCallback(() => {
+    ttsEngine.stop()
+    setTtsState('idle')
+    setActiveSentence(null)
+  }, [])
 
   const playNarration = (textOverride?: string) => {
     const text = textOverride ?? currentSlide?.narration_text ?? ''
@@ -192,30 +234,34 @@ export function ClassroomPage({
     }
   }
 
-  const stopNarration = () => {
-    ttsEngine.stop()
-    setTtsState('idle')
-    setActiveSentence(null)
-  }
-
-  const goToSlide = async (nextIdx: number, markCurrentComplete = false) => {
-    stopNarration()
-    setHintText(null)
-    setSaving(true)
-    try {
-      const bundle = await mimoApi.advanceSlide({
-        session_id: session.id,
-        slide_index: nextIdx,
-        mark_completed_slide_id: markCurrentComplete && currentSlide ? currentSlide.id : undefined,
-      })
-      onSessionUpdated(bundle.session)
-    } finally {
-      setSaving(false)
-    }
-  }
+  const goToSlide = useCallback(
+    async (nextIdx: number, markCurrentComplete = false) => {
+      if (!session) return
+      stopNarration()
+      setHintText(null)
+      setActionError(null)
+      setSaving(true)
+      try {
+        const bundle = await mimoApi.advanceSlide({
+          session_id: session.id,
+          slide_index: nextIdx,
+          mark_completed_slide_id: markCurrentComplete && currentSlide ? currentSlide.id : undefined,
+        })
+        onSessionUpdated(bundle.session)
+        stageRef.current?.scrollTo({ top: 0 })
+      } catch (err) {
+        setActionError(err instanceof Error ? err.message : 'Could not change slide. Your progress was not saved.')
+      } finally {
+        setSaving(false)
+      }
+    },
+    [session, currentSlide, onSessionUpdated, stopNarration]
+  )
 
   const handleCompleteLesson = async () => {
+    if (!session) return
     stopNarration()
+    setActionError(null)
     setSaving(true)
     try {
       if (currentSlide) {
@@ -227,14 +273,17 @@ export function ClassroomPage({
       }
       const done = await mimoApi.completeClassroomLesson(session.id)
       onSessionUpdated(done.session)
+    } catch (err) {
+      setActionError(err instanceof Error ? err.message : 'Could not finish the lesson. Please try again.')
     } finally {
       setSaving(false)
     }
   }
 
   const handleSubmitSlideAnswer = async (answer: string) => {
-    if (!currentSlide) return
+    if (!session || !currentSlide) return
     setSaving(true)
+    setActionError(null)
     try {
       const res = await mimoApi.submitSlideAnswer(session.id, currentSlide.id, answer)
       setAttempts((prev) => ({
@@ -249,18 +298,25 @@ export function ClassroomPage({
         },
       }))
       onSessionUpdated({ ...session, completed_slides: res.completed_slides })
+    } catch (err) {
+      setActionError(err instanceof Error ? err.message : 'Could not check your answer. Please try again.')
     } finally {
       setSaving(false)
     }
   }
 
   const handleHint = async () => {
-    if (!currentSlide) return
-    const res = await mimoApi.requestSlideHint(session.id, currentSlide.id)
-    setHintText(res.hint)
+    if (!session || !currentSlide) return
+    try {
+      const res = await mimoApi.requestSlideHint(session.id, currentSlide.id)
+      setHintText(res.hint)
+    } catch (err) {
+      setActionError(err instanceof Error ? err.message : 'Could not load a hint right now.')
+    }
   }
 
   const loadLiveWhiteboard = async (customRequest?: string, forceRefresh = false, langOverride?: string) => {
+    if (!session) return
     if (!customRequest && !forceRefresh && currentSlide?.stored_visual?.visual) {
       setVisualError(null)
       setLiveVisual(currentSlide.stored_visual.visual)
@@ -268,9 +324,7 @@ export function ClassroomPage({
     }
     setVisualLoading(true)
     setVisualError(null)
-    if (customRequest && savedSlideIndex === null) {
-      setSavedSlideIndex(slideIndex)
-    }
+    if (customRequest && savedSlideIndex === null) setSavedSlideIndex(slideIndex)
     try {
       const res = await mimoApi.generateClassroomVisuals({
         session_id: session.id,
@@ -284,7 +338,7 @@ export function ClassroomPage({
       })
       setLiveVisual(res.visual)
     } catch (err) {
-      setVisualError(err instanceof Error ? err.message : 'Could not generate AI whiteboard right now.')
+      setVisualError(err instanceof Error ? err.message : 'Could not generate the visual right now.')
     } finally {
       setVisualLoading(false)
     }
@@ -292,27 +346,21 @@ export function ClassroomPage({
 
   const handleInterruptAsk = async (e: React.FormEvent) => {
     e.preventDefault()
+    if (!session) return
     const q = question.trim()
     if (!q || asking) return
-    // Pause planned narration when student interrupts
     if (ttsState === 'playing') {
       ttsEngine.pause()
       setTtsState('paused')
     }
     const lower = q.toLowerCase()
-    const wantsVisualBoard =
-      lower.includes('explain this again') ||
-      lower.includes('show me a diagram') ||
-      lower.includes('give another example') ||
-      lower.includes('explain in hindi') ||
-      lower.includes("don't understand") ||
-      lower.includes('3d') ||
-      lower.includes('whiteboard') ||
-      lower.includes('diagram') ||
-      lower.includes('hindi mein') ||
-      lower.includes('samjhao')
+    const wantsVisualBoard = [
+      'explain this again', 'show me a diagram', 'give another example', 'explain in hindi',
+      "don't understand", '3d', 'whiteboard', 'diagram', 'hindi mein', 'samjhao',
+    ].some((k) => lower.includes(k))
 
     setAsking(true)
+    setAskError(null)
     try {
       const res = await mimoApi.askMimo({
         question: q,
@@ -331,236 +379,172 @@ export function ClassroomPage({
       }
       setQaLog((prev) => [...prev, { q, a: res.reply }])
       setQuestion('')
-      if (wantsVisualBoard) {
-        await loadLiveWhiteboard(q, true, nextLang === 'hi' ? 'hi' : 'en')
-      }
+      if (wantsVisualBoard) await loadLiveWhiteboard(q, true, nextLang === 'hi' ? 'hi' : 'en')
+    } catch (err) {
+      // Never invent an answer: show the real failure and keep the question so it can be re-sent.
+      setAskError(err instanceof Error ? err.message : 'Mimo could not answer right now.')
     } finally {
       setAsking(false)
     }
   }
 
-  return (
-    <div style={{ display: 'flex', flexDirection: 'column', gap: 16 }}>
-      {/* Sticky Classroom Header */}
-      <div className="classroom-sticky-header" style={{ display: 'flex', flexWrap: 'wrap', alignItems: 'center', justifyContent: 'space-between', gap: 14 }}>
-        <div>
-          <div style={{ display: 'flex', flexWrap: 'wrap', gap: 8, marginBottom: 6 }}>
-            <span className="badge badge-purple">{session.grade}</span>
-            <span className="badge badge-blue">{session.subject}</span>
-            {lesson && (
-              <span className="badge badge-mint">
-                <Clock size={12} /> ~{lesson.estimated_minutes} min
-              </span>
-            )}
-            <span className="badge badge-yellow">Language: {activeLang}</span>
-          </div>
-          <h1 className="page-title" style={{ fontSize: '1.3rem' }}>
-            {lesson?.title || session.chapter}
-          </h1>
-        </div>
+  // Keyboard: ← / → change slide, Esc closes the tutor. Ignored while typing.
+  const keyHandler = useRef<(e: KeyboardEvent) => void>(() => {})
+  keyHandler.current = (e) => {
+    const t = e.target as HTMLElement | null
+    if (t && ['INPUT', 'TEXTAREA', 'SELECT'].includes(t.tagName)) return
+    if (e.key === 'Escape' && tutorOpen) setTutorOpen(false)
+    if (saving || e.metaKey || e.ctrlKey || e.altKey) return
+    if (e.key === 'ArrowRight' && slideIndex + 1 < totalSlides) goToSlide(slideIndex + 1, true)
+    if (e.key === 'ArrowLeft' && slideIndex > 0) goToSlide(slideIndex - 1)
+  }
+  useEffect(() => {
+    if (!session) return
+    const fn = (e: KeyboardEvent) => keyHandler.current(e)
+    window.addEventListener('keydown', fn)
+    return () => window.removeEventListener('keydown', fn)
+  }, [session])
 
-        <div style={{ display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
-          <button
-            type="button"
-            className="btn btn-ghost"
-            onClick={() => setOutlineOpen((v) => !v)}
-          >
-            <List size={16} />
-            <span>Outline ({slides.length})</span>
-          </button>
-          <button
-            type="button"
-            className="btn btn-ghost"
-            disabled={saving || slideIndex <= 0}
-            onClick={() => goToSlide(slideIndex - 1)}
-          >
-            <ChevronLeft size={16} />
-            <span>Prev</span>
-          </button>
-          {slideIndex + 1 < totalSlides ? (
-            <button
-              type="button"
-              className="btn btn-primary"
-              disabled={saving}
-              onClick={() => goToSlide(slideIndex + 1, true)}
-            >
-              <span>Next Slide</span>
-              <ChevronRight size={17} />
-            </button>
-          ) : (
-            <button
-              type="button"
-              className="btn btn-primary"
-              disabled={saving || session.status === 'completed'}
-              onClick={handleCompleteLesson}
-            >
-              <CheckCircle2 size={17} />
-              <span>Finish Lesson</span>
-            </button>
-          )}
-        </div>
+  if (!session || !outline) {
+    return (
+      <div className="card state-card">
+        <MimoMascot mood="teaching" size={88} />
+        <h1 className="page-title">Classroom</h1>
+        <p className="muted" style={{ maxWidth: 420 }}>
+          Choose a chapter in Explore, or resume a saved lesson from Home, to open it here with slides, narration and quick checks.
+        </p>
+        <button type="button" className="btn btn-primary" onClick={() => onNavigate('explore')}>Browse chapters</button>
       </div>
+    )
+  }
 
-      {/* Progress & Collapsible Outline */}
-      <div className="card" style={{ padding: '12px 18px' }}>
-        <div style={{ display: 'flex', justifyContent: 'space-between', fontSize: '0.84rem', fontWeight: 800, marginBottom: 8 }}>
-          <span>Slide {slideIndex + 1} of {totalSlides} · {session.status}</span>
-          <span>{session.progress_percent}%</span>
-        </div>
-        <div className="progress-track">
-          <div className="progress-fill" style={{ width: `${session.progress_percent}%` }} />
-        </div>
+  const isLast = slideIndex + 1 >= totalSlides
+  const caption = ttsState !== 'idle' && activeSentence !== null ? sentences[activeSentence] : null
+  const finished = session.status === 'completed'
 
-        {outlineOpen && slides.length > 0 && (
-          <div style={{ marginTop: 12, display: 'flex', flexWrap: 'wrap', gap: 8 }}>
-            {slides.map((s, idx) => {
-              const isDone = completedSlides.includes(s.id)
-              const isCur = idx === slideIndex
-              return (
-                <button
-                  key={s.id}
-                  type="button"
-                  className={`btn ${isCur ? 'btn-primary' : isDone ? 'btn-secondary' : 'btn-ghost'}`}
-                  style={{ minHeight: 34, padding: '4px 10px', fontSize: '0.78rem' }}
-                  onClick={() => goToSlide(idx)}
-                >
-                  {idx + 1}. {s.title}
-                </button>
-              )
-            })}
+  const startSibling = (c: ChapterItem) =>
+    onStartLesson?.({
+      grade: session.grade,
+      subject: session.subject,
+      book: c.book || session.book,
+      chapter: c.chapter_name,
+      chapter_number: c.chapter_number,
+      mode: 'lesson',
+    })
+
+  return (
+    <div className={`player ${railOpen ? '' : 'rail-closed'}`} role="region" aria-label={`Lesson: ${lesson?.title || session.chapter}`}>
+      {/* Top bar */}
+      <header className="player-top" style={{ position: 'relative' }}>
+        <button type="button" className="btn btn-ghost btn-sm btn-icon" onClick={() => { stopNarration(); onNavigate('learning') }} aria-label="Leave lesson">
+          <ArrowLeft size={17} aria-hidden="true" />
+        </button>
+        <button type="button" className="btn btn-ghost btn-sm btn-icon" onClick={() => setRailOpen((v) => !v)} aria-expanded={railOpen} aria-label="Toggle lesson outline">
+          <ListOrdered size={17} aria-hidden="true" />
+        </button>
+        <div className="player-title">
+          <div className="player-crumb">{session.grade} · {session.subject} · {session.book}</div>
+          <h1>{lesson?.title || session.chapter}</h1>
+        </div>
+        {lesson && (
+          <span className="badge badge-mint" style={{ whiteSpace: 'nowrap' }}>
+            <Clock size={12} aria-hidden="true" /> ~{lesson.estimated_minutes} min
+          </span>
+        )}
+        <button type="button" className="btn btn-secondary btn-sm" onClick={() => setTutorOpen(true)}>
+          <MessageCircle size={15} aria-hidden="true" /> <span>Ask Mimo</span>
+        </button>
+        <div
+          className="player-segments"
+          style={{ position: 'absolute', left: 0, right: 0, bottom: 0, margin: 0 }}
+          role="progressbar"
+          aria-label="Lesson progress"
+          aria-valuemin={0}
+          aria-valuemax={100}
+          aria-valuenow={session.progress_percent}
+        >
+          {Array.from({ length: totalSlides }).map((_, i) => {
+            const id = slides[i]?.id
+            const done = id !== undefined && completedSlides.includes(id)
+            return <span key={i} className={`player-seg ${i === slideIndex ? 'current' : done ? 'done' : ''}`} />
+          })}
+        </div>
+      </header>
+
+      {/* Chapter / slide rail */}
+      <nav className="player-rail" aria-label="Lesson outline">
+        <div className="rail-heading">
+          <strong>{session.chapter}</strong>
+          <span>{completedSlides.length} of {totalSlides} slides done</span>
+        </div>
+        {slides.map((s, idx) => {
+          const done = completedSlides.includes(s.id)
+          const cur = idx === slideIndex
+          return (
+            <button
+              key={s.id}
+              type="button"
+              className={`rail-item ${cur ? 'current' : ''} ${done ? 'done' : ''}`}
+              aria-current={cur ? 'step' : undefined}
+              disabled={saving}
+              onClick={() => goToSlide(idx)}
+            >
+              <span className="rail-dot" aria-hidden="true">{done ? <Check size={11} /> : idx + 1}</span>
+              <span>{s.title}</span>
+            </button>
+          )
+        })}
+        {slides.length === 0 && <p className="muted" style={{ padding: '0 8px' }}>Slides appear here once the lesson is ready.</p>}
+
+        {(chapterPos.prev || chapterPos.next) && onStartLesson && (
+          <div style={{ marginTop: 16, paddingTop: 12, borderTop: '1px solid var(--border)', display: 'flex', flexDirection: 'column', gap: 6 }}>
+            {chapterPos.prev && (
+              <button type="button" className="rail-item" onClick={() => startSibling(chapterPos.prev!)}>
+                <ChevronLeft size={16} aria-hidden="true" />
+                <span><small>Previous chapter</small>{chapterPos.prev.chapter_name}</span>
+              </button>
+            )}
+            {chapterPos.next && (
+              <button type="button" className="rail-item" onClick={() => startSibling(chapterPos.next!)}>
+                <ChevronRight size={16} aria-hidden="true" />
+                <span><small>Next chapter</small>{chapterPos.next.chapter_name}</span>
+              </button>
+            )}
           </div>
         )}
-      </div>
+      </nav>
 
-      {/* Main Classroom Grid */}
-      <div className="classroom-grid">
-        <section className="whiteboard">
-          {/* Teacher & Voice Narration Controls */}
-          <div
-            style={{
-              display: 'flex',
-              flexWrap: 'wrap',
-              alignItems: 'center',
-              justifyContent: 'space-between',
-              gap: 12,
-              paddingBottom: 14,
-              borderBottom: '1px solid var(--border)',
-            }}
-          >
-            <div style={{ display: 'flex', alignItems: 'center', gap: 12 }}>
-              <MimoMascot
-                mood={session.status === 'completed' ? 'celebrating' : ttsState === 'playing' ? 'explaining' : 'teaching'}
-                size={56}
-              />
-              <div>
-                <div style={{ fontWeight: 900, fontSize: '0.96rem' }}>Mimo · Personal AI Teacher</div>
-                <div className="muted" style={{ fontSize: '0.78rem' }}>
-                  {lesson?.topics?.join(' · ') || session.book}
-                </div>
-              </div>
-            </div>
-
-            {currentSlide?.narration_text && (
-              <div style={{ display: 'flex', flexWrap: 'wrap', alignItems: 'center', gap: 6 }}>
-                <button
-                  type="button"
-                  className="btn btn-primary"
-                  style={{ minHeight: 36, padding: '4px 12px', fontSize: '0.82rem' }}
-                  disabled={visualLoading}
-                  onClick={() => loadLiveWhiteboard()}
-                  title="Open animated AI whiteboard and 3D diagram"
-                >
-                  <Sparkles size={15} />
-                  <span>{visualLoading ? 'Drawing Board...' : liveVisual ? 'Refresh Whiteboard' : 'Play AI Whiteboard & 3D'}</span>
-                </button>
-                <button
-                  type="button"
-                  className="btn btn-secondary"
-                  style={{ minHeight: 36, padding: '4px 12px', fontSize: '0.82rem' }}
-                  onClick={togglePauseNarration}
-                >
-                  {ttsState === 'playing' ? <Pause size={15} /> : <Play size={15} />}
-                  <span>{ttsState === 'playing' ? 'Pause' : ttsState === 'paused' ? 'Resume' : 'Narrate'}</span>
-                </button>
-                <button
-                  type="button"
-                  className="btn btn-ghost"
-                  style={{ minHeight: 36, padding: '4px 10px', fontSize: '0.82rem' }}
-                  onClick={() => playNarration()}
-                  title="Replay slide narration"
-                >
-                  <RotateCcw size={14} />
-                </button>
-                {ttsState !== 'idle' && (
-                  <button
-                    type="button"
-                    className="btn btn-ghost"
-                    style={{ minHeight: 36, padding: '4px 10px', fontSize: '0.82rem' }}
-                    onClick={stopNarration}
-                    title="Stop narration"
-                  >
-                    <Square size={14} />
-                  </button>
-                )}
-                <select
-                  aria-label="Narration speed"
-                  className="select"
-                  style={{ width: 'auto', minHeight: 36, padding: '4px 8px', fontSize: '0.8rem' }}
-                  value={speechRate}
-                  onChange={(e) => setSpeechRate(Number(e.target.value))}
-                >
-                  <option value={0.85}>0.85x</option>
-                  <option value={1}>1.0x</option>
-                  <option value={1.15}>1.15x</option>
-                </select>
-                {voices.length > 0 && (
-                  <select
-                    aria-label="Narration voice"
-                    className="select"
-                    style={{ width: 'auto', maxWidth: 160, minHeight: 36, padding: '4px 8px', fontSize: '0.8rem' }}
-                    value={selectedVoice}
-                    onChange={(e) => setSelectedVoice(e.target.value)}
-                  >
-                    <option value="">Auto ({activeLang})</option>
-                    {voices.map((v) => (
-                      <option key={v.voiceURI} value={v.voiceURI}>
-                        {v.name}
-                      </option>
-                    ))}
-                  </select>
-                )}
-              </div>
-            )}
-          </div>
-
+      {/* Stage */}
+      <main className="player-stage" ref={stageRef} id="lesson-stage" tabIndex={-1}>
+        <div className="stage-inner">
+          {actionError && (
+            <div className="alert alert-error" role="alert"><AlertCircle size={16} aria-hidden="true" /><span>{actionError}</span></div>
+          )}
           {ttsError && (
-            <div className="badge badge-yellow" style={{ borderRadius: 12, padding: '8px 12px' }}>
-              <Volume2 size={14} /> {ttsError}
-            </div>
+            <div className="alert alert-warn" role="status"><Volume2 size={16} aria-hidden="true" /><span>{ttsError}</span></div>
           )}
 
           {generatingLesson && (
-            <div className="card" style={{ background: '#F8F7FF' }}>
-              Planning topics, teaching slides, and interactive questions with Mimo...
+            <div className="card" role="status" aria-live="polite" style={{ display: 'flex', alignItems: 'center', gap: 14 }}>
+              <MimoMascot mood="thinking" size={44} />
+              <div>
+                <strong>Mimo is preparing your lesson</strong>
+                <p className="muted">Planning slides and quick checks for this chapter. This can take a few seconds.</p>
+              </div>
             </div>
           )}
 
           {visualError && (
-            <div className="badge badge-yellow" style={{ borderRadius: 12, padding: '8px 12px' }}>
-              {visualError}
-            </div>
+            <div className="alert alert-warn" role="alert"><AlertCircle size={16} aria-hidden="true" /><span>{visualError}</span></div>
           )}
 
           {liveVisual && (
-            <div style={{ display: 'flex', flexDirection: 'column', gap: 10 }}>
-              <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: 8 }}>
-                <span className="badge badge-purple">
-                  Interactive AI Whiteboard & 3D
-                </span>
+            <div className="board">
+              <div className="board-kicker">
+                <span className="board-tag is-visual">Interactive whiteboard</span>
                 <button
                   type="button"
-                  className="btn btn-secondary"
-                  style={{ minHeight: 32, padding: '4px 12px', fontSize: '0.78rem' }}
+                  className="board-btn"
                   onClick={() => {
                     ttsEngine.stop()
                     setLiveVisual(null)
@@ -570,19 +554,19 @@ export function ClassroomPage({
                     }
                   }}
                 >
-                  {savedSlideIndex !== null ? `Return to Lesson (Slide ${savedSlideIndex + 1})` : 'Back to Slide View'}
+                  {savedSlideIndex !== null ? `Return to slide ${savedSlideIndex + 1}` : 'Back to slides'}
                 </button>
               </div>
-              <WhiteboardRenderer
-                visual={liveVisual}
-                language={activeLang === 'hi' ? 'hi' : 'en'}
-                narrationRate={speechRate}
-                voiceURI={selectedVoice || undefined}
-                submittingAnswer={saving}
-                onAnswerUnderstandingQuestion={
-                  currentSlide ? (ans) => handleSubmitSlideAnswer(ans) : undefined
-                }
-              />
+              <Suspense fallback={<div role="status" style={{ padding: 28, textAlign: 'center', color: 'var(--ink-muted)' }}>Loading whiteboard…</div>}>
+                <WhiteboardRenderer
+                  visual={liveVisual}
+                  language={activeLang === 'hi' ? 'hi' : 'en'}
+                  narrationRate={speechRate}
+                  voiceURI={selectedVoice || undefined}
+                  submittingAnswer={saving}
+                  onAnswerUnderstandingQuestion={currentSlide ? (ans) => handleSubmitSlideAnswer(ans) : undefined}
+                />
+              </Suspense>
             </div>
           )}
 
@@ -598,132 +582,194 @@ export function ClassroomPage({
               hintText={hintText}
             />
           ) : !generatingLesson ? (
-            <div style={{ padding: 18, borderRadius: 16, background: '#FFFDF5', border: '1px solid #F6E6A9', display: 'flex', flexDirection: 'column', gap: 10 }}>
-              <div style={{ display: 'flex', alignItems: 'center', gap: 8, fontWeight: 900, color: '#7C5800' }}>
-                <Lock size={18} />
-                <span>
-                  {llmStatus?.configured === false
-                    ? 'AI Teaching Engine Awaiting Provider Configuration'
-                    : 'AI Teaching Engine Temporarily Unavailable'}
-                </span>
-              </div>
+            <div className="card state-card" style={{ margin: '4vh auto' }}>
+              <AlertCircle size={28} color="var(--yellow-ink)" aria-hidden="true" />
+              <h2 style={{ fontSize: '1.1rem' }}>
+                {llmStatus?.configured === false ? 'The AI tutor isn’t configured yet' : 'This lesson couldn’t be prepared'}
+              </h2>
               <p className="muted">
-                {providerNotice || llmStatus?.error || 'Could not generate the interactive lesson right now.'}
+                {providerNotice || llmStatus?.error || 'The teaching engine did not return a lesson. Nothing has been made up in its place.'}
               </p>
-              <button
-                type="button"
-                className="btn btn-secondary"
-                style={{ alignSelf: 'flex-start' }}
-                onClick={() => loadOrGenerateSlides(session.id)}
-              >
-                Retry Interactive Lesson
+              <button type="button" className="btn btn-primary" onClick={() => loadOrGenerateSlides(session.id)}>
+                <RotateCcw size={15} aria-hidden="true" /> Try again
               </button>
             </div>
           ) : null}
 
-          {session.status === 'completed' && (
-            <div style={{ padding: 14, borderRadius: 14, background: 'var(--mint)', color: '#176B45', fontWeight: 800 }}>
-              <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
-                <CheckCircle2 size={20} />
-                <span>Lesson complete! Streak and progress updated in My Learning.</span>
+          {finished && (
+            <div className="lesson-complete" role="status">
+              <CheckCircle2 size={24} aria-hidden="true" />
+              <div style={{ flex: 1 }}>
+                <strong>Lesson complete</strong>
+                <p style={{ fontSize: '0.88rem', opacity: 0.9 }}>Your progress and streak are saved in My Learning.</p>
               </div>
+              {chapterPos.next && onStartLesson ? (
+                <button type="button" className="btn btn-primary btn-sm" onClick={() => startSibling(chapterPos.next!)}>
+                  Next chapter <ChevronRight size={15} aria-hidden="true" />
+                </button>
+              ) : (
+                <button type="button" className="btn btn-primary btn-sm" onClick={() => onNavigate('learning')}>My Learning</button>
+              )}
             </div>
           )}
 
           {resources.length > 0 && (
-            <div style={{ marginTop: 6 }}>
-              <div style={{ fontWeight: 800, fontSize: '0.92rem', marginBottom: 4 }}>
-                Official PW Library Resources ({resources.length})
-              </div>
-              <p className="muted" style={{ fontSize: '0.8rem', marginBottom: 10 }}>
-                External PW links open in the official library using your authorized account.
-              </p>
-              <div style={{ display: 'flex', flexWrap: 'wrap', gap: 10 }}>
+            <section aria-label="Library resources">
+              <h2 style={{ fontSize: '0.92rem', fontWeight: 700, marginBottom: 8 }}>Library resources ({resources.length})</h2>
+              <div className="resources-strip">
                 {resources.map((res) => (
-                  <a
-                    key={res.id}
-                    href={res.raw_value || '#'}
-                    target="_blank"
-                    rel="noreferrer"
-                    className="card card-interactive"
-                    style={{
-                      padding: '8px 12px',
-                      display: 'flex',
-                      alignItems: 'center',
-                      gap: 10,
-                      textDecoration: 'none',
-                      color: 'var(--text)',
-                      borderRadius: 14,
-                    }}
-                  >
-                    <ResourceIcon type={res.resource_type} size={32} />
-                    <div>
-                      <div style={{ fontWeight: 800, fontSize: '0.84rem' }}>{res.label}</div>
-                      <div className="muted" style={{ fontSize: '0.72rem' }}>{res.platform} · External</div>
-                    </div>
+                  <a key={res.id} href={res.raw_value || '#'} target="_blank" rel="noreferrer" className="resource-link">
+                    <ResourceIcon type={res.resource_type} size={28} />
+                    <span>
+                      <strong style={{ display: 'block', fontWeight: 650 }}>{res.label}</strong>
+                      <span style={{ color: 'var(--text-muted)', fontSize: '0.74rem' }}>{res.platform} · opens externally</span>
+                    </span>
                   </a>
                 ))}
               </div>
-            </div>
+            </section>
           )}
-        </section>
+        </div>
+      </main>
 
-        {/* Ask Mimo During Lesson */}
-        <aside className="card">
-          <div className="section-title">
-            <span>Ask Mimo During Lesson</span>
-            <button
-              type="button"
-              className="btn btn-ghost"
-              style={{ minHeight: 32, padding: '4px 10px', fontSize: '0.78rem' }}
-              onClick={() => setDrawerOpen((v) => !v)}
-            >
-              <MessageSquare size={14} />
-              <span>{drawerOpen ? 'Hide' : 'Toggle'}</span>
+      {/* Dock: captions + transport */}
+      <footer className="player-dock">
+        {currentSlide?.narration_text && (
+          <div className={`caption-bar ${caption ? '' : 'idle'}`} aria-live="off">
+            {caption || (ttsState === 'paused' ? 'Paused' : 'Press play to hear this slide. Captions follow the narration.')}
+          </div>
+        )}
+
+        <div className="dock-row">
+          <div className="dock-group">
+            <button type="button" className="btn btn-ghost btn-sm" disabled={saving || slideIndex <= 0} onClick={() => goToSlide(slideIndex - 1)}>
+              <ChevronLeft size={16} aria-hidden="true" /> Back
             </button>
           </div>
 
-          <div style={{ display: drawerOpen || window.innerWidth >= 1024 ? 'flex' : 'none', flexDirection: 'column', gap: 12 }}>
-            {llmStatus && (
-              <div style={{ display: 'flex', flexWrap: 'wrap', gap: 6 }}>
-                <div className={`badge ${llmStatus.available ? 'badge-mint' : 'badge-yellow'}`}>
-                  <Sparkles size={12} />
-                  <span>{llmStatus.available ? `Model: ${llmStatus.primary_model}` : 'Tutoring offline'}</span>
-                </div>
-                <div className="badge badge-purple">Language: {activeLang}</div>
+          <div className="dock-group">
+            {currentSlide?.narration_text && (
+              <>
+                <button type="button" className="btn btn-secondary btn-sm" onClick={togglePauseNarration} aria-label={ttsState === 'playing' ? 'Pause narration' : ttsState === 'paused' ? 'Resume narration' : 'Play narration'}>
+                  {ttsState === 'playing' ? <Pause size={15} aria-hidden="true" /> : <Play size={15} aria-hidden="true" />}
+                  <span>{ttsState === 'playing' ? 'Pause' : ttsState === 'paused' ? 'Resume' : 'Narrate'}</span>
+                </button>
+                <button type="button" className="btn btn-ghost btn-sm btn-icon" onClick={() => playNarration()} aria-label="Replay narration">
+                  <RotateCcw size={14} aria-hidden="true" />
+                </button>
+                {ttsState !== 'idle' && (
+                  <button type="button" className="btn btn-ghost btn-sm btn-icon" onClick={stopNarration} aria-label="Stop narration">
+                    <Square size={13} aria-hidden="true" />
+                  </button>
+                )}
+                <button type="button" className="btn btn-ghost btn-sm" aria-expanded={showVoiceOptions} onClick={() => setShowVoiceOptions((v) => !v)}>
+                  <Volume2 size={14} aria-hidden="true" /> {speechRate}x
+                </button>
+                <button type="button" className="btn btn-ghost btn-sm" disabled={visualLoading} onClick={() => loadLiveWhiteboard()} title="Open an animated whiteboard and 3D view of this slide">
+                  <Sparkles size={14} aria-hidden="true" /> {visualLoading ? 'Drawing…' : liveVisual ? 'Redraw' : 'Visualise'}
+                </button>
+              </>
+            )}
+          </div>
+
+          <div className="dock-group">
+            <span style={{ fontSize: '0.8rem', color: 'var(--text-muted)', fontVariantNumeric: 'tabular-nums' }}>
+              {slideIndex + 1} / {totalSlides}
+            </span>
+            {!isLast ? (
+              <button type="button" className="btn btn-primary btn-sm" disabled={saving || !currentSlide} onClick={() => goToSlide(slideIndex + 1, true)}>
+                Next <ChevronRight size={16} aria-hidden="true" />
+              </button>
+            ) : (
+              <button type="button" className="btn btn-primary btn-sm" disabled={saving || finished || !currentSlide} onClick={handleCompleteLesson}>
+                <CheckCircle2 size={16} aria-hidden="true" /> Finish lesson
+              </button>
+            )}
+          </div>
+        </div>
+
+        {showVoiceOptions && (
+          <div className="dock-row" style={{ justifyContent: 'center' }}>
+            <label className="muted" style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
+              Speed
+              <select className="select" style={{ width: 'auto', minHeight: 34 }} value={speechRate} onChange={(e) => setSpeechRate(Number(e.target.value))}>
+                <option value={0.85}>0.85x</option>
+                <option value={1}>1.0x</option>
+                <option value={1.15}>1.15x</option>
+              </select>
+            </label>
+            {voices.length > 0 && (
+              <label className="muted" style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
+                Voice
+                <select className="select" style={{ width: 'auto', maxWidth: 200, minHeight: 34 }} value={selectedVoice} onChange={(e) => setSelectedVoice(e.target.value)}>
+                  <option value="">Auto ({activeLang})</option>
+                  {voices.map((v) => <option key={v.voiceURI} value={v.voiceURI}>{v.name}</option>)}
+                </select>
+              </label>
+            )}
+          </div>
+        )}
+      </footer>
+
+      {/* Tutor drawer: the lesson stays visible and where it was */}
+      {tutorOpen && (
+        <aside className="player-drawer" role="dialog" aria-label="Ask Mimo about this lesson">
+          <div className="drawer-head">
+            <div style={{ display: 'flex', alignItems: 'center', gap: 10, minWidth: 0 }}>
+              <MimoMascot mood={asking ? 'thinking' : 'teaching'} size={34} />
+              <div style={{ minWidth: 0 }}>
+                <strong style={{ display: 'block', fontSize: '0.92rem' }}>Ask Mimo</strong>
+                <span className="muted" style={{ fontSize: '0.74rem' }}>
+                  {currentSlide ? `About: ${currentSlide.title}` : session.chapter}
+                </span>
+              </div>
+            </div>
+            <button type="button" className="btn btn-ghost btn-sm btn-icon" onClick={() => setTutorOpen(false)} aria-label="Close tutor">
+              <X size={16} aria-hidden="true" />
+            </button>
+          </div>
+
+          <div className="drawer-body">
+            {llmStatus && !llmStatus.available && (
+              <div className="alert alert-warn" role="status">
+                <AlertCircle size={16} aria-hidden="true" />
+                <span>{llmStatus.configured ? 'The tutor is temporarily unavailable.' : 'The tutor isn’t configured on this server.'} Your lesson still works.</span>
               </div>
             )}
-
-            <div style={{ maxHeight: 320, overflowY: 'auto', display: 'flex', flexDirection: 'column', gap: 10 }}>
-              {qaLog.length === 0 ? (
-                <p className="muted">
-                  Ask Mimo a question anytime (or say &quot;in Hindi&quot; / &quot;in English&quot;). Your lesson stays paused until you resume.
-                </p>
-              ) : (
-                qaLog.map((item, i) => (
-                  <div key={i} style={{ display: 'flex', flexDirection: 'column', gap: 6 }}>
-                    <div className="bubble bubble-student" style={{ maxWidth: '95%' }}>{item.q}</div>
-                    <div className="bubble bubble-mimo" style={{ maxWidth: '95%' }}>{item.a}</div>
-                  </div>
-                ))
-              )}
-            </div>
-
-            <form onSubmit={handleInterruptAsk} style={{ display: 'flex', gap: 8 }}>
-              <input
-                type="text"
-                className="input"
-                placeholder="Ask a question..."
-                value={question}
-                onChange={(e) => setQuestion(e.target.value)}
-              />
-              <button type="submit" className="btn btn-primary" disabled={asking || !question.trim()}>
-                <Send size={16} />
-              </button>
-            </form>
+            {qaLog.length === 0 && !asking && (
+              <p className="muted">
+                Ask anything about this slide, or say “explain in Hindi” or “show me a diagram”. The lesson pauses where it is and waits for you.
+              </p>
+            )}
+            {qaLog.map((item, i) => (
+              <div key={i} style={{ display: 'flex', flexDirection: 'column', gap: 10 }}>
+                <div className="msg msg-user"><div className="msg-body">{item.q}</div></div>
+                <div className="msg msg-mimo"><div className="msg-body"><RichText text={item.a} /></div></div>
+              </div>
+            ))}
+            {asking && (
+              <div className="msg msg-mimo" role="status" aria-label="Mimo is thinking"><div className="typing"><i /><i /><i /></div></div>
+            )}
+            {askError && <div className="alert alert-error" role="alert"><AlertCircle size={16} aria-hidden="true" /><span>{askError}</span></div>}
           </div>
+
+          <form className="drawer-foot" onSubmit={handleInterruptAsk} style={{ display: 'flex', gap: 8 }}>
+            <label className="sr-only" htmlFor="lesson-question">Your question</label>
+            <input
+              id="lesson-question"
+              type="text"
+              className="input"
+              placeholder="Ask a question…"
+              value={question}
+              onChange={(e) => setQuestion(e.target.value)}
+              autoFocus
+            />
+            <button type="submit" className="btn btn-primary btn-icon" disabled={asking || !question.trim()} aria-label="Send question">
+              <Send size={16} aria-hidden="true" />
+            </button>
+          </form>
         </aside>
-      </div>
+      )}
     </div>
   )
 }

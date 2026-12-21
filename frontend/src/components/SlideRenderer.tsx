@@ -1,7 +1,10 @@
 import { useEffect, useState } from 'react'
-import { ArrowRight, CheckCircle2, Eye, HelpCircle, Lightbulb, RotateCcw, Sparkles } from 'lucide-react'
+import { CheckCircle2, Eye, HelpCircle, Lightbulb, RotateCcw, XCircle } from 'lucide-react'
 import { splitSentences } from '../tts/ttsEngine'
 import type { LessonSlide, SlideAttempt } from '../types/mimo'
+import { FlowDiagram } from './FlowDiagram'
+import { Formula } from './MathText'
+import { renderInline } from './RichText'
 
 interface SlideRendererProps {
   slide: LessonSlide
@@ -14,33 +17,36 @@ interface SlideRendererProps {
   hintText: string | null
 }
 
-const SLIDE_BADGE_LABELS: Record<string, { label: string; cls: string }> = {
-  introduction: { label: 'Lesson Intro', cls: 'badge-purple' },
-  concept_explanation: { label: 'Concept', cls: 'badge-blue' },
-  definition: { label: 'Key Definition', cls: 'badge-purple' },
-  diagram: { label: 'Visual Diagram', cls: 'badge-mint' },
-  comparison: { label: 'Comparison', cls: 'badge-yellow' },
-  step_by_step: { label: 'Step-by-Step', cls: 'badge-blue' },
-  worked_example: { label: 'Worked Example', cls: 'badge-mint' },
-  real_world_application: { label: 'Real World', cls: 'badge-yellow' },
-  mcq: { label: 'Quick Quiz (MCQ)', cls: 'badge-pink' },
-  true_false: { label: 'True or False', cls: 'badge-pink' },
-  short_answer: { label: 'Check Understanding', cls: 'badge-pink' },
-  knowledge_check: { label: 'Knowledge Check', cls: 'badge-pink' },
-  recap: { label: 'Lesson Recap', cls: 'badge-mint' },
+const SLIDE_TAGS: Record<string, { label: string; tone: '' | 'is-question' | 'is-example' | 'is-visual' }> = {
+  introduction: { label: 'Introduction', tone: '' },
+  concept_explanation: { label: 'Concept', tone: '' },
+  definition: { label: 'Key definition', tone: '' },
+  diagram: { label: 'Diagram', tone: 'is-visual' },
+  comparison: { label: 'Comparison', tone: 'is-visual' },
+  step_by_step: { label: 'Step by step', tone: '' },
+  worked_example: { label: 'Worked example', tone: 'is-example' },
+  real_world_application: { label: 'In the real world', tone: 'is-example' },
+  mcq: { label: 'Quick check', tone: 'is-question' },
+  true_false: { label: 'True or false', tone: 'is-question' },
+  short_answer: { label: 'Your turn', tone: 'is-question' },
+  knowledge_check: { label: 'Knowledge check', tone: 'is-question' },
+  recap: { label: 'Recap', tone: 'is-example' },
 }
 
+/** Accent colour for process diagrams, chosen per subject so a physics flow reads differently from a biology one. */
 function subjectDiagramStyle(subject: string): { accent: string; label: string } {
   const low = subject.toLowerCase()
-  if (low.includes('math')) return { accent: '#7956E8', label: 'Mathematical Relation' }
-  if (low.includes('phys')) return { accent: '#2563EB', label: 'Physics Force / Motion Sketch' }
-  if (low.includes('chem')) return { accent: '#0D9488', label: 'Chemical Process' }
-  if (low.includes('bio') || low.includes('sci')) return { accent: '#16A34A', label: 'Scientific Flow' }
-  if (low.includes('hist')) return { accent: '#D97706', label: 'Historical Timeline' }
-  if (low.includes('geo')) return { accent: '#0891B2', label: 'Geographic Diagram' }
-  if (low.includes('english') || low.includes('hindi')) return { accent: '#DB2777', label: 'Language Structure' }
-  return { accent: '#7956E8', label: 'Concept Diagram' }
+  if (low.includes('math')) return { accent: '#6a4bd6', label: 'How the idea fits together' }
+  if (low.includes('phys')) return { accent: '#1d5fd1', label: 'Cause and effect' }
+  if (low.includes('chem')) return { accent: '#0b7f74', label: 'Process' }
+  if (low.includes('bio') || low.includes('sci')) return { accent: '#1f7d3f', label: 'How it flows' }
+  if (low.includes('hist')) return { accent: '#a85a08', label: 'Sequence of events' }
+  if (low.includes('geo')) return { accent: '#0a7a94', label: 'How it connects' }
+  if (low.includes('english') || low.includes('hindi')) return { accent: '#b0225f', label: 'Structure' }
+  return { accent: '#6a4bd6', label: 'Concept map' }
 }
+
+const QUESTION_TYPES = ['mcq', 'true_false', 'short_answer', 'knowledge_check']
 
 export function SlideRenderer({
   slide,
@@ -58,204 +64,127 @@ export function SlideRenderer({
   const bullets = slide.content?.bullets || []
   const sentences = splitSentences(slide.narration_text)
   const boardLines = bullets.length > 0 ? bullets : sentences
-  const isQuestionSlide = ['mcq', 'true_false', 'short_answer', 'knowledge_check'].includes(
-    slide.slide_type
-  )
+  const isQuestionSlide = QUESTION_TYPES.includes(slide.slide_type)
+  const answered = attempt?.is_correct === 1
 
   const [revealedCount, setRevealedCount] = useState<number>(1)
 
   useEffect(() => {
-    // Start progressive reveal at 1 line (or all for short question slides)
+    // Teaching slides reveal line by line; question slides show everything at once.
     setRevealedCount(isQuestionSlide ? Math.max(1, boardLines.length) : 1)
     setTextAnswer('')
     setShowSimpler(false)
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [slide.id])
 
   useEffect(() => {
     if (activeSentenceIndex !== null && activeSentenceIndex + 1 > revealedCount) {
       setRevealedCount(activeSentenceIndex + 1)
     }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [activeSentenceIndex])
 
-  const badge = SLIDE_BADGE_LABELS[slide.slide_type] || { label: slide.slide_type, cls: 'badge-purple' }
+  const tag = SLIDE_TAGS[slide.slide_type] || { label: slide.slide_type.replace(/_/g, ' '), tone: '' as const }
   const diagTheme = subjectDiagramStyle(subject)
-
   const diagramNodes = slide.diagram_spec
-    ? slide.diagram_spec
-        .split(/->|→/)
-        .map((s) => s.trim())
-        .filter(Boolean)
+    ? slide.diagram_spec.split(/->|→/).map((s) => s.trim()).filter(Boolean)
     : []
 
   const visibleLines = boardLines.slice(0, Math.max(1, revealedCount))
   const hasMoreLines = revealedCount < boardLines.length
+  const showDiagram =
+    diagramNodes.length > 1 && (revealedCount >= Math.min(2, boardLines.length) || slide.slide_type === 'diagram')
+
+  const options = slide.slide_type === 'true_false' ? ['True', 'False'] : slide.question?.options || []
+  const picked = attempt?.student_answer
 
   return (
-    <div style={{ display: 'flex', flexDirection: 'column', gap: 16 }}>
-      {/* Slide Header */}
-      <div style={{ display: 'flex', flexWrap: 'wrap', alignItems: 'center', justifyContent: 'space-between', gap: 8 }}>
-        <span className={`badge ${badge.cls}`}>{badge.label}</span>
-        <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap' }}>
-          {boardLines.length > 1 && (
+    <article className="board" aria-labelledby={`slide-title-${slide.id}`}>
+      <div className="board-kicker">
+        <span className={`board-tag ${tag.tone}`}>{tag.label}</span>
+        <span style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
+          <span style={{ fontSize: '0.74rem', color: 'var(--ink-muted)' }}>
+            {slide.source_origin === 'source_derived' ? 'From your curriculum' : 'Written by Mimo'}
+          </span>
+          {boardLines.length > 1 && !isQuestionSlide && (
             <button
               type="button"
-              className="btn btn-ghost"
-              style={{ minHeight: 30, padding: '2px 10px', fontSize: '0.76rem' }}
+              className="board-btn"
+              style={{ minHeight: 30, padding: '2px 10px', fontSize: '0.78rem' }}
               onClick={() => setRevealedCount(hasMoreLines ? boardLines.length : 1)}
             >
-              {hasMoreLines ? <Eye size={13} /> : <RotateCcw size={13} />}
-              <span>{hasMoreLines ? 'Reveal All' : 'Replay Steps'}</span>
+              {hasMoreLines ? <Eye size={13} aria-hidden="true" /> : <RotateCcw size={13} aria-hidden="true" />}
+              {hasMoreLines ? 'Show all' : 'Replay'}
             </button>
           )}
-          <span className="badge badge-purple">
-            <Sparkles size={12} />{' '}
-            {slide.source_origin === 'source_derived' ? 'Verified Curriculum' : 'Mimo Whiteboard'}
-          </span>
-        </div>
+        </span>
       </div>
 
-      {/* Handwritten Concept Heading */}
-      <h2 className="board-handwriting" style={{ fontSize: '1.5rem', fontWeight: 700, lineHeight: 1.25 }}>
-        {slide.title}
-      </h2>
+      <h2 id={`slide-title-${slide.id}`} className="board-title">{slide.title}</h2>
 
-      {/* Handwritten Formula with Red Hand-Drawn Circle Annotation */}
       {slide.content?.formula && (
-        <div style={{ padding: '10px 14px', textAlign: 'left' }}>
-          <span className="board-handwriting board-circled" style={{ fontSize: '1.28rem' }}>
-            {slide.content.formula}
-          </span>
+        <div className="board-formula" aria-label={`Formula: ${slide.content.formula}`}>
+          <Formula source={slide.content.formula} />
         </div>
       )}
 
-      {/* Comparison Layout */}
-      {slide.slide_type === 'comparison' && slide.content?.left && slide.content?.right ? (
-        <div className="grid-2">
-          <div style={{ padding: 14, borderRadius: 16, background: '#F4F8FF', border: '1px solid #D6E4FF' }}>
-            <strong style={{ display: 'block', marginBottom: 6 }}>{slide.content.left.title}</strong>
-            <ul className="board-handwriting" style={{ margin: '0 0 0 18px', padding: 0, fontSize: '1.05rem' }}>
-              {slide.content.left.points.map((pt, i) => (
-                <li key={i} style={{ marginBottom: 4 }}>{pt}</li>
-              ))}
-            </ul>
-          </div>
-          <div style={{ padding: 14, borderRadius: 16, background: '#FFFDF5', border: '1px solid #F6E6A9' }}>
-            <strong style={{ display: 'block', marginBottom: 6 }}>{slide.content.right.title}</strong>
-            <ul className="board-handwriting" style={{ margin: '0 0 0 18px', padding: 0, fontSize: '1.05rem' }}>
-              {slide.content.right.points.map((pt, i) => (
-                <li key={i} style={{ marginBottom: 4 }}>{pt}</li>
-              ))}
-            </ul>
-          </div>
+      {slide.slide_type === 'comparison' && slide.content?.left && slide.content?.right && (
+        <div className="board-compare">
+          {[slide.content.left, slide.content.right].map((side, i) => (
+            <div key={i}>
+              <strong>{side.title}</strong>
+              <ul>{side.points.map((pt, j) => <li key={j}>{renderInline(pt)}</li>)}</ul>
+            </div>
+          ))}
         </div>
-      ) : null}
+      )}
 
-      {/* Progressive Handwritten Board Explanations */}
       {visibleLines.length > 0 && (
-        <div style={{ display: 'flex', flexDirection: 'column', gap: 6 }}>
-          {visibleLines.map((line, i) => {
-            const isActive = activeSentenceIndex === i
-            return (
-              <div
-                key={i}
-                className={`board-line board-handwriting ${isActive ? 'active' : ''}`}
-                style={{ fontSize: '1.12rem', lineHeight: 1.5 }}
-              >
-                {slide.slide_type === 'step_by_step' ? `${i + 1}. ` : '• '}
-                {line}
-              </div>
-            )
-          })}
-          {hasMoreLines && (
+        <div style={{ display: 'flex', flexDirection: 'column', gap: 4 }} aria-live="polite">
+          {visibleLines.map((line, i) => (
+            <div key={i} className={`board-line board-handwriting ${activeSentenceIndex === i ? 'active' : ''}`}>
+              <span className="board-line-mark" aria-hidden="true">{slide.slide_type === 'step_by_step' ? i + 1 : '•'}</span>
+              <span>{renderInline(line)}</span>
+            </div>
+          ))}
+          {hasMoreLines && !isQuestionSlide && (
             <button
               type="button"
-              className="btn btn-secondary"
-              style={{ alignSelf: 'flex-start', minHeight: 36, padding: '4px 14px', fontSize: '0.84rem', marginTop: 4 }}
+              className="board-btn primary"
+              style={{ alignSelf: 'flex-start', marginTop: 6 }}
               onClick={() => setRevealedCount((c) => Math.min(boardLines.length, c + 1))}
             >
-              Reveal Next Step ({revealedCount}/{boardLines.length})
+              Next point ({revealedCount}/{boardLines.length})
             </button>
           )}
         </div>
       )}
 
-      {/* Subject-Aware Visual Diagram (revealed after initial explanation or on diagram slides) */}
-      {diagramNodes.length > 0 && (revealedCount >= Math.min(2, boardLines.length) || slide.slide_type === 'diagram') && (
-        <div
-          style={{
-            padding: 16,
-            borderRadius: 18,
-            background: '#FFFFFF',
-            border: `2px dashed ${diagTheme.accent}55`,
-            display: 'flex',
-            flexDirection: 'column',
-            gap: 10,
-          }}
-        >
-          <span className="muted" style={{ fontSize: '0.74rem', fontWeight: 800, color: diagTheme.accent }}>
-            {diagTheme.label}
-          </span>
-          <div style={{ display: 'flex', flexWrap: 'wrap', alignItems: 'center', justifyContent: 'center', gap: 10 }}>
-            {diagramNodes.map((node, i) => (
-              <div key={i} style={{ display: 'flex', alignItems: 'center', gap: 10 }}>
-                <div
-                  className="board-handwriting"
-                  style={{
-                    padding: '8px 14px',
-                    borderRadius: 14,
-                    background: '#FFFEFA',
-                    border: `2px solid ${diagTheme.accent}`,
-                    fontWeight: 700,
-                    fontSize: '1rem',
-                  }}
-                >
-                  {node}
-                </div>
-                {i < diagramNodes.length - 1 && <ArrowRight size={18} color={diagTheme.accent} />}
-              </div>
-            ))}
-          </div>
-        </div>
-      )}
+      {showDiagram && <FlowDiagram nodes={diagramNodes} accent={diagTheme.accent} label={diagTheme.label} />}
 
-      {/* Interactive Question Area */}
       {isQuestionSlide && (
-        <div style={{ padding: 16, borderRadius: 16, border: '2px solid var(--border)', background: '#FFFFFF', display: 'flex', flexDirection: 'column', gap: 12 }}>
-          <div style={{ fontWeight: 900, fontSize: '1rem' }}>
-            {slide.question?.prompt || slide.title}
-          </div>
+        <div className="q-card">
+          <div className="q-prompt">{renderInline(slide.question?.prompt || slide.title)}</div>
 
-          {slide.slide_type === 'mcq' && Array.isArray(slide.question?.options) && (
-            <div style={{ display: 'flex', flexDirection: 'column', gap: 8 }}>
-              {slide.question.options.map((opt, idx) => (
-                <button
-                  key={idx}
-                  type="button"
-                  className="btn btn-ghost"
-                  style={{ justifyContent: 'flex-start', textAlign: 'left' }}
-                  disabled={submitting || attempt?.is_correct === 1}
-                  onClick={() => onSubmitAnswer(opt)}
-                >
-                  {opt}
-                </button>
-              ))}
-            </div>
-          )}
-
-          {slide.slide_type === 'true_false' && (
-            <div style={{ display: 'flex', gap: 10 }}>
-              {['True', 'False'].map((choice) => (
-                <button
-                  key={choice}
-                  type="button"
-                  className="btn btn-secondary"
-                  style={{ flex: 1 }}
-                  disabled={submitting || attempt?.is_correct === 1}
-                  onClick={() => onSubmitAnswer(choice)}
-                >
-                  {choice}
-                </button>
-              ))}
+          {options.length > 0 && (
+            <div className="q-options" role="group" aria-label="Answer choices">
+              {options.map((opt, idx) => {
+                const isPicked = picked === opt
+                const state = isPicked ? (attempt?.is_correct === 1 ? 'is-right' : 'is-wrong') : ''
+                return (
+                  <button
+                    key={idx}
+                    type="button"
+                    className={`q-option ${state}`}
+                    disabled={submitting || answered}
+                    aria-pressed={isPicked}
+                    onClick={() => onSubmitAnswer(opt)}
+                  >
+                    <span className="q-letter" aria-hidden="true">{String.fromCharCode(65 + idx)}</span>
+                    <span>{renderInline(opt)}</span>
+                  </button>
+                )
+              })}
             </div>
           )}
 
@@ -267,71 +196,52 @@ export function SlideRenderer({
               }}
               style={{ display: 'flex', gap: 8, flexWrap: 'wrap' }}
             >
+              <label className="sr-only" htmlFor={`answer-${slide.id}`}>Your answer</label>
               <input
+                id={`answer-${slide.id}`}
                 type="text"
                 className="input"
                 style={{ flex: 1, minWidth: 180 }}
-                placeholder="Type your answer..."
+                placeholder="Type your answer…"
                 value={textAnswer}
                 onChange={(e) => setTextAnswer(e.target.value)}
+                disabled={answered}
               />
-              <button type="submit" className="btn btn-primary" disabled={submitting || !textAnswer.trim() || attempt?.is_correct === 1}>
-                {submitting ? 'Checking...' : 'Check Answer'}
+              <button type="submit" className="board-btn primary" disabled={submitting || !textAnswer.trim() || answered}>
+                {submitting ? 'Checking…' : 'Check answer'}
               </button>
             </form>
           )}
 
-          <div style={{ display: 'flex', flexWrap: 'wrap', gap: 8 }}>
-            <button
-              type="button"
-              className="btn btn-ghost"
-              style={{ minHeight: 36, fontSize: '0.82rem' }}
-              onClick={onRequestHint}
-            >
-              <HelpCircle size={15} /> Hint
-            </button>
-            {slide.simpler_explanation && (
-              <button
-                type="button"
-                className="btn btn-ghost"
-                style={{ minHeight: 36, fontSize: '0.82rem' }}
-                onClick={() => setShowSimpler((v) => !v)}
-              >
-                <Lightbulb size={15} /> Simpler Explanation
-              </button>
-            )}
-          </div>
-
-          {hintText && (
-            <div className="badge badge-yellow" style={{ borderRadius: 12, padding: '8px 12px', display: 'block' }}>
-              Hint: {hintText}
-            </div>
-          )}
-
-          {showSimpler && slide.simpler_explanation && (
-            <div style={{ padding: 12, borderRadius: 12, background: 'var(--mint)' }}>
-              <strong>Simpler Explanation:</strong> {slide.simpler_explanation}
-            </div>
-          )}
-
           {attempt && (
-            <div
-              style={{
-                padding: 12,
-                borderRadius: 12,
-                background: attempt.is_correct ? 'var(--mint)' : 'var(--pink)',
-                fontWeight: 700,
-                display: 'flex',
-                alignItems: 'center',
-                gap: 8,
-              }}
-            >
-              {attempt.is_correct ? <CheckCircle2 size={18} color="#176B45" /> : null}
-              <span>{attempt.feedback}{attempt.is_correct === 1 ? ' You’ve got this!' : ' You can try again or ask Mimo for a simpler explanation.'}</span>
+            <div className={`q-feedback ${attempt.is_correct ? 'ok' : 'no'}`} role="status">
+              {attempt.is_correct ? <CheckCircle2 size={18} aria-hidden="true" /> : <XCircle size={18} aria-hidden="true" />}
+              <span>
+                {attempt.feedback}
+                {attempt.is_correct !== 1 && ' Try again, ask for a hint, or open Ask Mimo.'}
+              </span>
             </div>
+          )}
+
+          {!answered && (
+            <div style={{ display: 'flex', flexWrap: 'wrap', gap: 8 }}>
+              <button type="button" className="board-btn" onClick={onRequestHint}>
+                <HelpCircle size={15} aria-hidden="true" /> Hint
+              </button>
+              {slide.simpler_explanation && (
+                <button type="button" className="board-btn" aria-expanded={showSimpler} onClick={() => setShowSimpler((v) => !v)}>
+                  <Lightbulb size={15} aria-hidden="true" /> Simpler explanation
+                </button>
+              )}
+            </div>
+          )}
+
+          {hintText && !answered && <div className="board-hint"><strong>Hint:</strong> {hintText}</div>}
+          {showSimpler && slide.simpler_explanation && (
+            <div className="board-simple"><strong>In simpler words:</strong> {slide.simpler_explanation}</div>
           )}
         </div>
       )}
-    </div>
+    </article>
   )
 }
