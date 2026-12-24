@@ -1,6 +1,7 @@
 import type {
   AuthResponse,
   ChapterItem,
+  ChapterJourney,
   ChapterOutline,
   ChatConversation,
   ChatMessage,
@@ -9,12 +10,15 @@ import type {
   ConceptProgress,
   GradeInfo,
   HealthStatus,
+  JourneyQuestion,
+  JourneyQuizResult,
   KnowledgeSource,
   LearningSummary,
   LessonSession,
   LLMStatus,
   ResourceItem,
   SlideClassroomBundle,
+  StudentChapterProgress,
   StudentProfile,
   SubjectWithBooks,
   VoiceStatus,
@@ -285,6 +289,40 @@ export const mimoApi = {
     session_id?: number
   }) =>
     request<VoiceSynthesizeResponse>('/api/voice/synthesize', {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    }),
+  getChapterJourney: (sessionId: number) =>
+    request<{ journey: ChapterJourney | null; progress: StudentChapterProgress | null }>(
+      `/api/chapter-journey?session_id=${sessionId}`
+    ),
+  generateChapterJourney: (sessionId: number) =>
+    request<{ journey: ChapterJourney; progress: StudentChapterProgress }>(
+      '/api/chapter-journey/generate',
+      {
+        method: 'POST',
+        body: JSON.stringify({ session_id: sessionId }),
+      }
+    ),
+  updateJourneyStage: (payload: {
+    session_id: number
+    stage: StudentChapterProgress['current_stage']
+    topic_index?: number
+    completed_topic_index?: number
+  }) =>
+    request<{ progress: StudentChapterProgress }>('/api/chapter-journey/stage', {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    }),
+  submitJourneyQuiz: (payload: {
+    session_id: number
+    topic_index: number
+    question: JourneyQuestion
+    answer: string
+    difficulty?: string
+    is_final_assessment?: boolean
+  }) =>
+    request<JourneyQuizResult>('/api/chapter-journey/quiz', {
       method: 'POST',
       body: JSON.stringify(payload),
     }),

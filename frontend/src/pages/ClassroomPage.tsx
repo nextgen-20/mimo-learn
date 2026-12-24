@@ -20,6 +20,7 @@ import {
 } from 'lucide-react'
 import { mimoApi } from '../api/client'
 import { classifyReply, explainAiFailure, failureFromError } from '../api/aiStatus'
+import { ChapterJourneyPlayer } from '../components/ChapterJourneyPlayer'
 import { MimoMascot } from '../components/MimoMascot'
 import { ResourceIcon } from '../components/ResourceIcon'
 import { RichText } from '../components/RichText'
@@ -89,6 +90,8 @@ export function ClassroomPage({ session, outline, onSessionUpdated, onNavigate, 
   const [savedSlideIndex, setSavedSlideIndex] = useState<number | null>(null)
   const [hintText, setHintText] = useState<string | null>(null)
   const [activeLang, setActiveLang] = useState<string>('English')
+  // Mimo 2.0 Chapter Journey is the default experience; the slide player is the alternative view.
+  const [view, setView] = useState<'journey' | 'slides'>('journey')
 
   const [ttsState, setTtsState] = useState<'idle' | 'playing' | 'paused'>('idle')
   const [activeSentence, setActiveSentence] = useState<number | null>(null)
@@ -167,6 +170,7 @@ export function ClassroomPage({ session, outline, onSessionUpdated, onNavigate, 
       .then((res) => setSiblings(res.chapters))
       .catch(() => setSiblings([]))
 
+    if (view !== 'slides') return
     mimoApi
       .getSlideClassroom(session.id)
       .then((bundle) => {
@@ -177,7 +181,7 @@ export function ClassroomPage({ session, outline, onSessionUpdated, onNavigate, 
       })
       .catch(() => {})
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [session?.id])
+  }, [session?.id, view])
 
   const totalSlides = Math.max(slides.length || session?.total_steps || 1, 1)
   const slideIndex = session
@@ -402,7 +406,7 @@ export function ClassroomPage({ session, outline, onSessionUpdated, onNavigate, 
     const t = e.target as HTMLElement | null
     if (t && ['INPUT', 'TEXTAREA', 'SELECT'].includes(t.tagName)) return
     if (e.key === 'Escape' && tutorOpen) setTutorOpen(false)
-    if (saving || e.metaKey || e.ctrlKey || e.altKey) return
+    if (view !== 'slides' || saving || e.metaKey || e.ctrlKey || e.altKey) return
     if (e.key === 'ArrowRight' && slideIndex + 1 < totalSlides) goToSlide(slideIndex + 1, true)
     if (e.key === 'ArrowLeft' && slideIndex > 0) goToSlide(slideIndex - 1)
   }
@@ -429,6 +433,7 @@ export function ClassroomPage({ session, outline, onSessionUpdated, onNavigate, 
   const isLast = slideIndex + 1 >= totalSlides
   const caption = ttsState !== 'idle' && activeSentence !== null ? sentences[activeSentence] : null
   const finished = session.status === 'completed'
+  const slidesView = view === 'slides'
 
   const startSibling = (c: ChapterItem) =>
     onStartLesson?.({
@@ -441,20 +446,26 @@ export function ClassroomPage({ session, outline, onSessionUpdated, onNavigate, 
     })
 
   return (
-    <div className={`player ${railOpen ? '' : 'rail-closed'} ${tutorOpen ? 'tutor-open' : ''}`} role="region" aria-label={`Lesson: ${lesson?.title || session.chapter}`}>
+    <div className={`player ${railOpen && slidesView ? '' : 'rail-closed'} ${tutorOpen ? 'tutor-open' : ''}`} role="region" aria-label={`Lesson: ${lesson?.title || session.chapter}`}>
       {/* Top bar */}
       <header className="player-top" style={{ position: 'relative' }}>
         <button type="button" className="btn btn-ghost btn-sm btn-icon" onClick={() => { stopNarration(); onNavigate('learning') }} aria-label="Leave lesson">
           <ArrowLeft size={17} aria-hidden="true" />
         </button>
-        <button type="button" className="btn btn-ghost btn-sm btn-icon" onClick={() => setRailOpen((v) => !v)} aria-expanded={railOpen} aria-label="Toggle lesson outline">
-          <ListOrdered size={17} aria-hidden="true" />
-        </button>
+        {slidesView && (
+          <button type="button" className="btn btn-ghost btn-sm btn-icon" onClick={() => setRailOpen((v) => !v)} aria-expanded={railOpen} aria-label="Toggle lesson outline">
+            <ListOrdered size={17} aria-hidden="true" />
+          </button>
+        )}
         <div className="player-title">
           <div className="player-crumb">{session.grade} · {session.subject} · {session.book}</div>
-          <h1>{lesson?.title || session.chapter}</h1>
+          <h1>{(slidesView && lesson?.title) || session.chapter}</h1>
         </div>
-        {lesson && (
+        <div className="view-toggle" role="group" aria-label="Lesson view">
+          <button type="button" aria-pressed={!slidesView} onClick={() => { stopNarration(); setView('journey') }}>Journey</button>
+          <button type="button" aria-pressed={slidesView} onClick={() => { stopNarration(); setView('slides') }}>Slides</button>
+        </div>
+        {slidesView && lesson && (
           <span className="badge badge-mint" style={{ whiteSpace: 'nowrap' }}>
             <Clock size={12} aria-hidden="true" /> ~{lesson.estimated_minutes} min
           </span>
@@ -462,7 +473,7 @@ export function ClassroomPage({ session, outline, onSessionUpdated, onNavigate, 
         <button type="button" className="btn btn-secondary btn-sm" onClick={() => setTutorOpen(true)}>
           <MessageCircle size={15} aria-hidden="true" /> <span>Ask Mimo</span>
         </button>
-        <div
+        {slidesView && <div
           className="player-segments"
           style={{ position: 'absolute', left: 0, right: 0, bottom: 0, margin: 0 }}
           role="progressbar"
@@ -476,7 +487,7 @@ export function ClassroomPage({ session, outline, onSessionUpdated, onNavigate, 
             const done = id !== undefined && completedSlides.includes(id)
             return <span key={i} className={`player-seg ${i === slideIndex ? 'current' : done ? 'done' : ''}`} />
           })}
-        </div>
+        </div>}
       </header>
 
       {/* Chapter / slide rail */}
@@ -525,6 +536,18 @@ export function ClassroomPage({ session, outline, onSessionUpdated, onNavigate, 
       {/* Stage */}
       <main className="player-stage" ref={stageRef} id="lesson-stage" tabIndex={-1}>
         <div className="stage-inner">
+          {!slidesView && (
+            <ChapterJourneyPlayer
+              sessionId={session.id}
+              chapterTitle={session.chapter}
+              language={activeLang}
+              voiceURI={selectedVoice}
+              speechRate={speechRate}
+              onCompleted={() => onSessionUpdated({ ...session, status: 'completed' })}
+            />
+          )}
+          {slidesView && (
+            <>
           {actionError && (
             <div className="alert alert-error" role="alert"><AlertCircle size={16} aria-hidden="true" /><span>{actionError}</span></div>
           )}
@@ -637,10 +660,13 @@ export function ClassroomPage({ session, outline, onSessionUpdated, onNavigate, 
               </div>
             </section>
           )}
+            </>
+          )}
         </div>
       </main>
 
       {/* Dock: captions + transport */}
+      {slidesView && (
       <footer className="player-dock">
         {currentSlide?.narration_text && (
           <div className={`caption-bar ${caption ? '' : 'idle'}`} aria-live="off">
@@ -718,6 +744,7 @@ export function ClassroomPage({ session, outline, onSessionUpdated, onNavigate, 
           </div>
         )}
       </footer>
+      )}
 
       {/* Tutor drawer: the lesson stays visible and where it was */}
       {tutorOpen && (

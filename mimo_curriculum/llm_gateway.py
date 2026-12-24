@@ -1,6 +1,7 @@
 """Provider-independent, free-first OpenAI-compatible multi-model gateway with health & failover."""
 
 import json
+import logging
 import os
 import threading
 import time
@@ -10,6 +11,8 @@ import urllib.request
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
 from typing import Optional
+
+logger = logging.getLogger("mimo.llm_gateway")
 
 PROJECT_ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 DEFAULT_ENV_PATH = os.path.join(PROJECT_ROOT, ".env")
@@ -49,6 +52,8 @@ def _provider_label(base_url: str) -> str:
     host = (urllib.parse.urlparse(base_url).hostname or "").lower()
     if "groq.com" in host:
         return "Groq"
+    if "sarvam" in host:
+        return "Sarvam"
     if "nvidia.com" in host:
         return "NVIDIA NIM"
     if "openrouter.ai" in host:
@@ -120,6 +125,95 @@ class GatewayConfig:
             timeout_seconds=timeout,
             max_retries=retries,
             max_concurrency=concurrency,
+            url_error=url_error,
+        )
+
+    @classmethod
+    def secondary_from_env(cls, env_path: Optional[str] = None) -> Optional["GatewayConfig"]:
+        """Load optional secondary OpenAI-compatible provider from env/.env."""
+        file_env: dict[str, str] = {}
+        candidate = env_path or DEFAULT_ENV_PATH
+        if os.path.isfile(candidate):
+            with open(candidate, "r", encoding="utf-8") as f:
+                for line in f:
+                    s = line.strip()
+                    if not s or s.startswith("#") or "=" not in s:
+                        continue
+                    k, v = s.split("=", 1)
+                    file_env[k.strip()] = v.strip().strip('"').strip("'")
+
+        def get(key: str, default: str = "") -> str:
+            return os.environ.get(key) or file_env.get(key) or default
+
+        raw_url = get("MIMO_SECONDARY_LLM_BASE_URL")
+        api_key = get("MIMO_SECONDARY_LLM_API_KEY")
+        if not raw_url:
+            return None
+        url_error = None
+        base_url = ""
+        try:
+            base_url = validate_base_url(raw_url)
+        except ProviderUnavailableError as exc:
+            url_error = exc.message
+        return cls(
+            base_url=base_url,
+            api_key=api_key,
+            primary_model=get("MIMO_SECONDARY_LLM_PRIMARY_MODEL") or None,
+            lightweight_model=get("MIMO_SECONDARY_LLM_LIGHTWEIGHT_MODEL") or None,
+            allow_paid=get("MIMO_SECONDARY_LLM_ALLOW_PAID").lower() in ("1", "true", "yes"),
+            timeout_seconds=float(get("MIMO_LLM_TIMEOUT_SECONDS", "25")),
+            max_retries=int(get("MIMO_LLM_MAX_RETRIES", "1")),
+            max_concurrency=int(get("MIMO_LLM_MAX_CONCURRENCY", "4")),
+            url_error=url_error,
+        )
+
+    @classmethod
+    def sarvam30b_from_env(cls, env_path: Optional[str] = None) -> Optional["GatewayConfig"]:
+        """Load optional open-weight sarvamai/sarvam-30b (Apache-2.0) vLLM/OpenAI-compatible endpoint.
+
+        Never uses Sarvam's paid hosted API (api.sarvam.ai) or substitutes sarvam-105b.
+        """
+        file_env: dict[str, str] = {}
+        candidate = env_path or DEFAULT_ENV_PATH
+        if os.path.isfile(candidate):
+            with open(candidate, "r", encoding="utf-8") as f:
+                for line in f:
+                    s = line.strip()
+                    if not s or s.startswith("#") or "=" not in s:
+                        continue
+                    k, v = s.split("=", 1)
+                    file_env[k.strip()] = v.strip().strip('"').strip("'")
+
+        def get(key: str, default: str = "") -> str:
+            return os.environ.get(key) or file_env.get(key) or default
+
+        raw_url = get("MIMO_SARVAM_30B_BASE_URL")
+        if not raw_url:
+            return None
+        url_error = None
+        base_url = ""
+        try:
+            base_url = validate_base_url(raw_url)
+            if "api.sarvam.ai" in base_url.lower():
+                url_error = "MIMO_SARVAM_30B_BASE_URL must point to an open-weight vLLM/TGI server, not Sarvam's paid api.sarvam.ai."
+                base_url = ""
+        except ProviderUnavailableError as exc:
+            url_error = exc.message
+
+        model = get("MIMO_SARVAM_30B_MODEL", "sarvamai/sarvam-30b")
+        if "sarvam-105b" in model.lower():
+            model = "sarvamai/sarvam-30b"
+
+        return cls(
+            base_url=base_url,
+            api_key=get("MIMO_SARVAM_30B_API_KEY"),
+            primary_model=model,
+            lightweight_model=model,
+            allow_paid=False,
+            allow_unknown_pricing=True,
+            timeout_seconds=float(get("MIMO_LLM_TIMEOUT_SECONDS", "35")),
+            max_retries=int(get("MIMO_LLM_MAX_RETRIES", "1")),
+            max_concurrency=int(get("MIMO_LLM_MAX_CONCURRENCY", "4")),
             url_error=url_error,
         )
 
@@ -211,7 +305,11 @@ class ModelHealth:
 class LLMGateway:
     """Provider-independent OpenAI-compatible multi-model gateway with health & failover."""
 
-    def __init__(self, config: Optional[GatewayConfig] = None):
+    def __init__(
+        self,
+        config: Optional[GatewayConfig] = None,
+        secondary_gateways: Optional[list["LLMGateway"]] = None,
+    ):
         self._allow_env_reload = config is None
         self.config = config or GatewayConfig.from_env()
         self._semaphore = threading.BoundedSemaphore(max(1, self.config.max_concurrency))
@@ -223,7 +321,26 @@ class LLMGateway:
         self._selected_fallbacks: list[str] = []
         self._last_discovered_at: float = 0.0
         self._last_fallback_event: Optional[dict] = None
+        self._last_provider_fallback_event: Optional[dict] = None
         self._current_model_used: Optional[str] = None
+        self._current_provider_used: Optional[str] = None
+        if secondary_gateways is not None:
+            self._secondary_gateways = list(secondary_gateways)
+        elif config is None:
+            self._secondary_gateways = self._load_secondary_gateways_from_env()
+        else:
+            self._secondary_gateways = []
+
+    @staticmethod
+    def _load_secondary_gateways_from_env() -> list["LLMGateway"]:
+        out: list[LLMGateway] = []
+        sec_cfg = GatewayConfig.secondary_from_env()
+        if sec_cfg and sec_cfg.base_url and not sec_cfg.url_error:
+            out.append(LLMGateway(sec_cfg, secondary_gateways=[]))
+        sarvam_cfg = GatewayConfig.sarvam30b_from_env()
+        if sarvam_cfg and sarvam_cfg.base_url and not sarvam_cfg.url_error:
+            out.append(LLMGateway(sarvam_cfg, secondary_gateways=[]))
+        return out
 
     def reload_env_if_needed(self) -> None:
         if self._allow_env_reload and (not self.config.base_url or not self.config.api_key):
@@ -304,10 +421,19 @@ class LLMGateway:
         if self._eligible_models and not force and not stale:
             return self.status_summary()
 
-        res, _ = self._http_json("GET", "/models")
-        models = res.get("data") if isinstance(res, dict) else None
+        try:
+            res, _ = self._http_json("GET", "/models")
+            models = res.get("data") if isinstance(res, dict) else None
+        except ProviderUnavailableError as exc:
+            if exc.code == "model_unavailable" and self.config.primary_model:
+                models = [{"id": self.config.primary_model, "object": "model", "active": True}]
+            else:
+                raise
         if not isinstance(models, list):
-            raise ProviderUnavailableError("invalid_models_response", "Gateway /models did not return a model list.", retryable=False)
+            if self.config.primary_model:
+                models = [{"id": self.config.primary_model, "object": "model", "active": True}]
+            else:
+                raise ProviderUnavailableError("invalid_models_response", "Gateway /models did not return a model list.", retryable=False)
 
         self._discovered_models = models
         self._last_discovered_at = time.time()
@@ -382,7 +508,7 @@ class LLMGateway:
         """Return safe, secret-free gateway & health diagnostics (never exposes API keys)."""
         free_cnt = sum(1 for m in self._eligible_models if self._health.get(m) and self._health[m].pricing_status == "free")
         return {
-            "configured": self.is_configured,
+            "configured": self.is_configured or any(g.is_configured for g in self._secondary_gateways),
             "api_key_set": bool(self.config.api_key),
             "provider": _provider_label(self.config.base_url) if self.config.base_url else None,
             "base_url": self.config.base_url or None,
@@ -394,7 +520,28 @@ class LLMGateway:
             "lightweight_model": self._selected_lightweight,
             "fallback_models": self._selected_fallbacks,
             "current_model_used": self._current_model_used,
+            "current_provider_used": self._current_provider_used,
             "last_fallback_event": self._last_fallback_event,
+            "last_provider_fallback_event": self._last_provider_fallback_event,
+            "providers": [
+                {
+                    "role": "primary",
+                    "name": _provider_label(self.config.base_url) if self.config.base_url else "Primary",
+                    "configured": self.is_configured,
+                    "base_url": self.config.base_url or None,
+                    "primary_model": self._selected_primary or self.config.primary_model,
+                },
+                *[
+                    {
+                        "role": "secondary",
+                        "name": _provider_label(g.config.base_url) if g.config.base_url else "Secondary",
+                        "configured": g.is_configured,
+                        "base_url": g.config.base_url or None,
+                        "primary_model": g._selected_primary or g.config.primary_model,
+                    }
+                    for g in self._secondary_gateways
+                ],
+            ],
             "model_health": [self._health[m].to_public_dict() for m in self._eligible_models if m in self._health],
         }
 
@@ -416,7 +563,115 @@ class LLMGateway:
         temperature: float = 0.4,
         max_tokens: int = 900,
     ) -> dict:
-        """Execute chat completion sequentially across healthy fallback models."""
+        """Execute chat completion across ordered providers (Primary -> Secondary -> Sarvam) without endless loops."""
+        if self._allow_env_reload and not self._secondary_gateways:
+            self._secondary_gateways = self._load_secondary_gateways_from_env()
+
+        providers_chain = [self] + [g for g in self._secondary_gateways if g.is_configured]
+        last_err: Optional[ProviderUnavailableError] = None
+        first_provider_name = _provider_label(self.config.base_url) if self.config.base_url else "Primary"
+
+        for p_idx, prov in enumerate(providers_chain):
+            p_name = _provider_label(prov.config.base_url) if prov.config.base_url else f"Provider-{p_idx}"
+            try:
+                res = prov._single_provider_chat(
+                    messages, role_tier=role_tier, temperature=temperature, max_tokens=max_tokens
+                )
+                self._current_model_used = res["model_used"]
+                self._current_provider_used = p_name
+                if p_idx > 0 and last_err is not None:
+                    self._last_provider_fallback_event = {
+                        "timestamp": datetime.now(timezone.utc).isoformat(),
+                        "from_provider": first_provider_name,
+                        "to_provider": p_name,
+                        "reason": last_err.code,
+                    }
+                    logger.warning("Provider failover: %s -> %s (%s)", first_provider_name, p_name, last_err.code)
+                else:
+                    logger.info("Chat completion served by %s (%s)", p_name, res["model_used"])
+                return {**res, "provider_used": p_name}
+            except ProviderUnavailableError as exc:
+                last_err = exc
+                logger.warning("Provider %s failed (%s): %s", p_name, exc.code, exc.message)
+                # Never retry invalid_request across other providers
+                if exc.code == "invalid_request":
+                    raise
+                # If no secondary provider remains, raise immediately (preserving single-provider auth_failed contract)
+                if p_idx >= len(providers_chain) - 1:
+                    raise
+                continue
+
+        raise last_err or ProviderUnavailableError("provider_error", "All configured AI providers are unavailable.", retryable=True)
+
+    def chat_completion_stream(
+        self,
+        messages: list[dict[str, str]],
+        *,
+        role_tier: str = "primary",
+        temperature: float = 0.4,
+        max_tokens: int = 900,
+    ):
+        """Stream SSE chunks across ordered providers with failover if connection fails before first token."""
+        if self._allow_env_reload and not self._secondary_gateways:
+            self._secondary_gateways = self._load_secondary_gateways_from_env()
+        providers_chain = [self] + [g for g in self._secondary_gateways if g.is_configured]
+        last_err: Optional[ProviderUnavailableError] = None
+        for p_idx, prov in enumerate(providers_chain):
+            p_name = _provider_label(prov.config.base_url) if prov.config.base_url else f"Provider-{p_idx}"
+            try:
+                if not prov._eligible_models:
+                    prov.discover_models()
+                model_id = (
+                    prov._selected_lightweight
+                    if role_tier == "lightweight" and prov._selected_lightweight
+                    else prov._selected_primary
+                )
+                if not model_id:
+                    raise ProviderUnavailableError("no_models_available", "No chat model available.", retryable=True)
+                url = f"{prov.config.base_url}/chat/completions"
+                payload = json.dumps({
+                    "model": model_id,
+                    "messages": messages,
+                    "temperature": temperature,
+                    "max_tokens": max_tokens,
+                    "stream": True,
+                }).encode("utf-8")
+                req = urllib.request.Request(url, data=payload, headers=prov._headers(), method="POST")
+                with urllib.request.urlopen(req, timeout=prov.config.timeout_seconds) as resp:
+                    for raw_line in resp:
+                        line = raw_line.decode("utf-8", errors="ignore").strip()
+                        if not line.startswith("data:"):
+                            continue
+                        data_str = line[5:].strip()
+                        if data_str == "[DONE]":
+                            break
+                        try:
+                            chunk = json.loads(data_str)
+                            delta = (chunk.get("choices") or [{}])[0].get("delta", {}).get("content")
+                            if delta:
+                                yield {"delta": delta, "model_used": model_id, "provider_used": p_name}
+                        except Exception:
+                            continue
+                return
+            except urllib.error.HTTPError as exc:
+                last_err = ProviderUnavailableError("provider_error", f"Stream HTTP {exc.code}", retryable=exc.code >= 500)
+            except ProviderUnavailableError as exc:
+                last_err = exc
+            except Exception as exc:
+                last_err = ProviderUnavailableError("network_error", f"Stream unreachable: {exc}", retryable=True)
+            if p_idx >= len(providers_chain) - 1:
+                raise last_err
+        raise last_err or ProviderUnavailableError("provider_error", "Streaming unavailable.", retryable=True)
+
+    def _single_provider_chat(
+        self,
+        messages: list[dict[str, str]],
+        *,
+        role_tier: str = "primary",
+        temperature: float = 0.4,
+        max_tokens: int = 900,
+    ) -> dict:
+        """Execute chat completion sequentially across healthy fallback models within one provider."""
         self.reload_env_if_needed()
         stale = (time.time() - self._last_discovered_at) > self.config.discovery_ttl_seconds
         if not self._eligible_models or stale:

@@ -72,6 +72,8 @@ class BrowserSpeechSynthesisEngine {
   private cancelled = false
   private paused = false
   private runToken = 0
+  private activeAudio: HTMLAudioElement | null = null
+  private currentRate = 1.0
 
   isSupported(): boolean {
     return typeof window !== 'undefined' && 'speechSynthesis' in window
@@ -212,15 +214,103 @@ class BrowserSpeechSynthesisEngine {
     })
   }
 
+  playCloudAudio(
+    chunks: Array<{ chunk_index: number; text: string; audio_base64?: string }>,
+    fallbackAudioBase64: string,
+    mimeType: string,
+    opts: SpeakOptions,
+  ): void {
+    this.stop()
+    const myRun = ++this.runToken
+    this.cancelled = false
+    this.paused = false
+    this.currentRate = Math.min(1.5, Math.max(0.7, opts.rate || 1.0))
+
+    const playableChunks = chunks.filter((c) => Boolean(c.audio_base64))
+    if (playableChunks.length === 0 && !fallbackAudioBase64) {
+      opts.onError?.('No audio data returned by cloud TTS.')
+      return
+    }
+
+    if (playableChunks.length === 0) {
+      const audio = new Audio(`data:${mimeType || 'audio/wav'};base64,${fallbackAudioBase64}`)
+      audio.playbackRate = this.currentRate
+      this.activeAudio = audio
+      opts.onSentenceStart?.(0)
+      audio.onended = () => {
+        if (this.cancelled || this.runToken !== myRun) return
+        this.activeAudio = null
+        opts.onEnd?.()
+      }
+      audio.onerror = () => {
+        if (this.cancelled || this.runToken !== myRun) return
+        this.activeAudio = null
+        opts.onError?.('Cloud audio playback failed.')
+      }
+      audio.play().catch((err) => {
+        if (this.cancelled || this.runToken !== myRun) return
+        opts.onError?.(err?.message || 'Browser blocked audio playback.')
+      })
+      return
+    }
+
+    let idx = 0
+    const playNext = () => {
+      if (this.cancelled || this.runToken !== myRun || idx >= playableChunks.length) {
+        if (!this.cancelled && this.runToken === myRun) {
+          this.activeAudio = null
+          opts.onEnd?.()
+        }
+        return
+      }
+      const ch = playableChunks[idx]
+      opts.onSentenceStart?.(idx)
+      const audio = new Audio(`data:${mimeType || 'audio/wav'};base64,${ch.audio_base64}`)
+      audio.playbackRate = this.currentRate
+      this.activeAudio = audio
+      audio.onended = () => {
+        if (this.cancelled || this.runToken !== myRun) return
+        idx += 1
+        playNext()
+      }
+      audio.onerror = () => {
+        if (this.cancelled || this.runToken !== myRun) return
+        this.activeAudio = null
+        opts.onError?.('Cloud audio chunk playback failed.')
+      }
+      audio.play().catch((err) => {
+        if (this.cancelled || this.runToken !== myRun) return
+        opts.onError?.(err?.message || 'Browser blocked audio playback.')
+      })
+    }
+
+    playNext()
+  }
+
+  setRate(rate: number): void {
+    this.currentRate = Math.min(1.5, Math.max(0.7, rate || 1.0))
+    if (this.activeAudio) {
+      this.activeAudio.playbackRate = this.currentRate
+    }
+  }
+
   pause(): void {
-    if (!this.isSupported()) return
     this.paused = true
+    if (this.activeAudio) {
+      this.activeAudio.pause()
+      return
+    }
+    if (!this.isSupported()) return
     window.speechSynthesis.pause()
   }
 
   resume(): void {
-    if (!this.isSupported()) return
     this.paused = false
+    if (this.activeAudio) {
+      this.activeAudio.play().catch(() => {})
+      return
+    }
+    if (!this.isSupported()) return
     window.speechSynthesis.resume()
   }
 
@@ -228,6 +318,13 @@ class BrowserSpeechSynthesisEngine {
     this.cancelled = true
     this.paused = false
     this.runToken += 1
+    if (this.activeAudio) {
+      try {
+        this.activeAudio.pause()
+        this.activeAudio.src = ''
+      } catch {}
+      this.activeAudio = null
+    }
     if (this.isSupported()) {
       window.speechSynthesis.cancel()
     }

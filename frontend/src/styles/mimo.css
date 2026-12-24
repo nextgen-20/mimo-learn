@@ -61,6 +61,13 @@
   --font-board: 'Kalam', 'Google Sans Flex', cursive, sans-serif;
   --font-mono: ui-monospace, 'SF Mono', 'Cascadia Code', Menlo, Consolas, monospace;
 
+  /* Aliases used by the Chapter Journey components from Mimo 2.0 */
+  --surface-sub: var(--surface-2);
+  --surface-warn: var(--yellow);
+  --surface-error: var(--pink);
+  --primary-strong-alias: var(--primary-strong);
+  --border-glow: var(--border-strong);
+
   --focus-ring: 0 0 0 2px var(--bg), 0 0 0 4px var(--primary);
 }
 
@@ -437,6 +444,25 @@ h1, h2, h3, h4, p { margin: 0; }
   background-size: 200% 100%;
   animation: shimmer 1.4s linear infinite;
 }
+
+.whiteboard {
+  background: linear-gradient(160deg, var(--surface-2) 0%, var(--surface) 100%);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-lg);
+  padding: 22px;
+  min-height: 320px;
+  display: flex;
+  flex-direction: column;
+  gap: 18px;
+  color: var(--text);
+}
+
+.view-toggle { display: inline-flex; padding: 3px; gap: 2px; border-radius: var(--radius-md); background: var(--bg); border: 1px solid var(--border); }
+.view-toggle button { min-height: 32px; padding: 3px 12px; border: 0; border-radius: 8px; background: transparent; color: var(--text-muted); font-size: 0.82rem; font-weight: 650; cursor: pointer; }
+.view-toggle button[aria-pressed='true'] { background: var(--primary-strong); color: #fff; }
+
+.spin { animation: mimoSpin 0.9s linear infinite; }
+@keyframes mimoSpin { to { transform: rotate(360deg); } }
 
 @keyframes shimmer { from { background-position: 200% 0; } to { background-position: -200% 0; } }
 

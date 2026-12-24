@@ -1,12 +1,14 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react'
 import * as THREE from 'three'
 import { OrbitControls } from 'three/examples/jsm/controls/OrbitControls.js'
-import { Box, Eye, RotateCcw, ZoomIn, ZoomOut } from 'lucide-react'
+import { Box, Eye, Pause, Play, RotateCcw, ZoomIn, ZoomOut } from 'lucide-react'
 import type { Scene3DObject, Scene3DSpec } from '../types/mimo'
 
 interface Scene3DViewerProps {
   scene: Scene3DSpec | null
   compact?: boolean
+  autoPlaySegment?: boolean
+  onSegmentComplete?: () => void
 }
 
 function isWebGLAvailable(): boolean {
@@ -102,7 +104,12 @@ function buildPrimitiveMesh(obj: Scene3DObject): THREE.Object3D {
   return mesh
 }
 
-export const Scene3DViewer: React.FC<Scene3DViewerProps> = ({ scene, compact = false }) => {
+export const Scene3DViewer: React.FC<Scene3DViewerProps> = ({
+  scene,
+  compact = false,
+  autoPlaySegment = true,
+  onSegmentComplete,
+}) => {
   const containerRef = useRef<HTMLDivElement | null>(null)
   const labelRefs = useRef<Record<string, HTMLDivElement | null>>({})
   const cameraRef = useRef<THREE.PerspectiveCamera | null>(null)
@@ -113,6 +120,12 @@ export const Scene3DViewer: React.FC<Scene3DViewerProps> = ({ scene, compact = f
   const [selectedId, setSelectedId] = useState<string | null>(null)
   const [showLabels, setShowLabels] = useState<boolean>(true)
   const [autoRotate, setAutoRotate] = useState<boolean>(true)
+  const totalDuration = scene?.segment_duration_sec || 14
+  const [segmentPlaying, setSegmentPlaying] = useState<boolean>(autoPlaySegment)
+  const [segmentElapsed, setSegmentElapsed] = useState<number>(0)
+  const [segmentDone, setSegmentDone] = useState<boolean>(false)
+  const segmentPlayingRef = useRef(segmentPlaying)
+  segmentPlayingRef.current = segmentPlaying
 
   const labelledObjects = useMemo(
     () => (scene?.objects || []).filter((o) => Boolean(o.label)),
@@ -121,7 +134,41 @@ export const Scene3DViewer: React.FC<Scene3DViewerProps> = ({ scene, compact = f
 
   useEffect(() => {
     setSelectedId(null)
-  }, [scene])
+    setSegmentElapsed(0)
+    setSegmentDone(false)
+    setSegmentPlaying(autoPlaySegment)
+    setAutoRotate(autoPlaySegment)
+  }, [scene, autoPlaySegment])
+
+  useEffect(() => {
+    if (!scene || !segmentPlaying || segmentDone) return
+    const id = window.setInterval(() => {
+      setSegmentElapsed((prev) => {
+        const next = prev + 1
+        if (next >= totalDuration) {
+          setSegmentPlaying(false)
+          setAutoRotate(false)
+          setSegmentDone(true)
+          return totalDuration
+        }
+        return next
+      })
+    }, 1000)
+    return () => window.clearInterval(id)
+  }, [scene, segmentPlaying, segmentDone, totalDuration])
+
+  const activeHighlightStep = useMemo(() => {
+    const seq = scene?.highlight_sequence || []
+    if (seq.length === 0) return null
+    const idx = Math.min(seq.length - 1, Math.floor((segmentElapsed / Math.max(1, totalDuration)) * seq.length))
+    return seq[idx]
+  }, [scene, segmentElapsed, totalDuration])
+
+  useEffect(() => {
+    if (activeHighlightStep?.object_id) {
+      setSelectedId(activeHighlightStep.object_id)
+    }
+  }, [activeHighlightStep?.object_id])
 
   useEffect(() => {
     if (controlsRef.current) {
@@ -137,7 +184,7 @@ export const Scene3DViewer: React.FC<Scene3DViewerProps> = ({ scene, compact = f
     const height = container.clientHeight || (compact ? 240 : 320)
 
     const threeScene = new THREE.Scene()
-    threeScene.background = new THREE.Color('#F8F7FF')
+    threeScene.background = new THREE.Color('#130E26')
 
     const camera = new THREE.PerspectiveCamera(45, width / height, 0.1, 100)
     const camPos = scene.camera_position || [0, 1.5, 5.2]
@@ -173,28 +220,52 @@ export const Scene3DViewer: React.FC<Scene3DViewerProps> = ({ scene, compact = f
     grid.position.y = -2.0
     threeScene.add(grid)
 
-    const objectAnchors: { id: string; anchor: THREE.Vector3 }[] = []
+    const objectAnchors: { id: string; anchor: THREE.Vector3; mesh: THREE.Object3D; basePos: THREE.Vector3; baseScale: THREE.Vector3; orbitRadius: number }[] = []
     for (const obj of scene.objects || []) {
       const built = buildPrimitiveMesh(obj)
       threeScene.add(built)
-      if (obj.label) {
-        const anchor =
-          obj.from && obj.to
-            ? new THREE.Vector3(
-                (obj.from[0] + obj.to[0]) / 2,
-                (obj.from[1] + obj.to[1]) / 2,
-                (obj.from[2] + obj.to[2]) / 2,
-              )
-            : new THREE.Vector3(...(obj.position || [0, 0, 0]))
-        objectAnchors.push({ id: obj.id, anchor })
+      const basePos = new THREE.Vector3(...(obj.position || [0, 0, 0]))
+      const baseScale = built.scale.clone()
+      const orbitRadius = obj.primitive === 'sphere' && Math.hypot(basePos.x, basePos.z) > 0.8 ? Math.hypot(basePos.x, basePos.z) : 0
+      const anchor =
+        obj.from && obj.to
+          ? new THREE.Vector3(
+              (obj.from[0] + obj.to[0]) / 2,
+              (obj.from[1] + obj.to[1]) / 2,
+              (obj.from[2] + obj.to[2]) / 2,
+            )
+          : basePos.clone()
+      if (obj.label || scene.animate === 'orbit' || scene.animate === 'pulse') {
+        objectAnchors.push({ id: obj.id, anchor, mesh: built, basePos, baseScale, orbitRadius })
       }
     }
 
     let rafId = 0
     const proj = new THREE.Vector3()
+    const startTime = performance.now()
 
     const animate = () => {
       rafId = requestAnimationFrame(animate)
+      const tSec = (performance.now() - startTime) * 0.001
+
+      if (segmentPlayingRef.current) {
+        if (scene.animate === 'orbit') {
+          for (const item of objectAnchors) {
+            if (item.orbitRadius > 0) {
+              const speed = 0.7 / Math.sqrt(item.orbitRadius)
+              const angle = Math.atan2(item.basePos.z, item.basePos.x) + tSec * speed
+              item.mesh.position.x = Math.cos(angle) * item.orbitRadius
+              item.mesh.position.z = Math.sin(angle) * item.orbitRadius
+              item.anchor.copy(item.mesh.position)
+            }
+          }
+        } else if (scene.animate === 'pulse') {
+          const factor = 1 + 0.06 * Math.sin(tSec * 4.2)
+          for (const item of objectAnchors) {
+            item.mesh.scale.copy(item.baseScale).multiplyScalar(factor)
+          }
+        }
+      }
 
       if (targetGoalRef.current) {
         camera.position.lerp(targetGoalRef.current.cam, 0.1)
@@ -297,7 +368,7 @@ export const Scene3DViewer: React.FC<Scene3DViewerProps> = ({ scene, compact = f
 
   if (!scene) {
     return (
-      <div className="rounded-2xl border border-[#E6E2F8] bg-[#F8F7FF] p-4 text-center text-xs text-[#77738B]">
+      <div className="rounded-2xl border border-[#2E274D] bg-[#161129] p-4 text-center text-xs text-[#A69EC6]">
         <Box className="mx-auto mb-1.5 h-5 w-5 text-[#A48AF4]" />
         <p className="font-semibold text-[#28243A]">2D Whiteboard Visuals Active</p>
         <p className="mt-0.5">This concept is best explained with 2D equations and diagrams rather than a 3D model.</p>
@@ -328,7 +399,7 @@ export const Scene3DViewer: React.FC<Scene3DViewerProps> = ({ scene, compact = f
   }
 
   return (
-    <div className="rounded-2xl border border-[#E6E2F8] bg-[#F8F7FF] overflow-hidden">
+    <div className="rounded-2xl border border-[#2E274D] bg-[#161129] overflow-hidden">
       <div className="flex flex-wrap items-center justify-between gap-2 px-3 py-2 bg-white border-b border-[#EFEBFB]">
         <div className="min-w-0">
           <p className="text-xs font-extrabold text-[#28243A] truncate">{scene.title}</p>
@@ -421,24 +492,64 @@ export const Scene3DViewer: React.FC<Scene3DViewerProps> = ({ scene, compact = f
       </div>
 
       {labelledObjects.length > 0 && (
-        <div className="flex flex-wrap items-center gap-1.5 px-3 py-2 bg-white border-t border-[#EFEBFB]">
-          <span className="text-[10px] font-bold uppercase tracking-wider text-[#77738B] mr-1">Focus:</span>
+        <div style={{ display: 'flex', flexWrap: 'wrap', alignItems: 'center', gap: 6, padding: '8px 12px', background: '#fff', borderTop: '1px solid #EFEBFB' }}>
+          <span style={{ fontSize: 10, fontWeight: 800, textTransform: 'uppercase', color: '#77738B', marginRight: 4 }}>Focus:</span>
           {labelledObjects.map((obj) => (
             <button
               key={obj.id}
               type="button"
               onClick={() => focusObject(obj)}
-              className={`rounded-full px-2.5 py-0.5 text-[11px] font-semibold transition ${
-                selectedId === obj.id
-                  ? 'bg-[#7956E8] text-white'
-                  : 'bg-[#F8F7FF] text-[#28243A] hover:bg-[#EDE8FF] hover:text-[#7956E8]'
-              }`}
+              className={`btn ${selectedId === obj.id ? 'btn-primary' : 'btn-ghost'}`}
+              style={{ minHeight: 26, padding: '2px 10px', fontSize: 11 }}
             >
               {obj.label}
             </button>
           ))}
         </div>
       )}
+
+      {/* Timed 3D Segment Bar & Back-to-Lesson Transition */}
+      <div style={{ display: 'flex', flexWrap: 'wrap', alignItems: 'center', justifyContent: 'space-between', gap: 8, padding: '8px 12px', background: '#1D1636', borderTop: '1px solid #2E274D' }}>
+        <div style={{ display: 'flex', alignItems: 'center', gap: 8, minWidth: 0, flex: 1 }}>
+          <button
+            type="button"
+            className="btn btn-secondary"
+            style={{ minHeight: 28, padding: '2px 10px', fontSize: 11 }}
+            onClick={() => {
+              if (segmentDone) {
+                setSegmentElapsed(0)
+                setSegmentDone(false)
+                setSegmentPlaying(true)
+                setAutoRotate(true)
+              } else {
+                const next = !segmentPlaying
+                setSegmentPlaying(next)
+                setAutoRotate(next)
+              }
+            }}
+          >
+            {segmentDone ? <><RotateCcw size={12} /> Replay 3D</> : segmentPlaying ? <><Pause size={12} /> Pause 3D</> : <><Play size={12} /> Play 3D</>}
+          </button>
+          <span style={{ fontSize: 11, fontWeight: 700, color: '#64748B', whiteSpace: 'nowrap' }}>
+            {segmentElapsed}s / {totalDuration}s
+          </span>
+          {activeHighlightStep && (
+            <span style={{ fontSize: 12, fontWeight: 700, color: '#4A2EC0', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
+              {activeHighlightStep.label}: {activeHighlightStep.caption}
+            </span>
+          )}
+        </div>
+        {onSegmentComplete && (
+          <button
+            type="button"
+            className={`btn ${segmentDone ? 'btn-primary' : 'btn-ghost'}`}
+            style={{ minHeight: 28, padding: '2px 12px', fontSize: 11 }}
+            onClick={onSegmentComplete}
+          >
+            {segmentDone ? '3D Segment Done · Back to Lesson →' : 'Skip 3D →'}
+          </button>
+        )}
+      </div>
     </div>
   )
 }
