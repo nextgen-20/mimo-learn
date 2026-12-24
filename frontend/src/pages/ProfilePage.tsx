@@ -167,8 +167,8 @@ export function ProfilePage({ profile, onProfileSaved }: ProfilePageProps) {
           <div>
             <label style={{ display: 'block', fontWeight: 800, marginBottom: 6 }}>Theme</label>
             <select className="select" value={theme} onChange={(e) => setTheme(e.target.value)}>
-              <option value="lavender">Soft Lavender (Default)</option>
-              <option value="calm">Calm Contrast</option>
+              <option value="lavender">Violet (Default)</option>
+              <option value="calm">Calm (softer, less saturated)</option>
             </select>
           </div>
         </div>
@@ -327,7 +327,7 @@ export function ProfilePage({ profile, onProfileSaved }: ProfilePageProps) {
                 required
               />
             </div>
-            {authError && <div style={{ color: '#9C2454', fontWeight: 700, fontSize: '0.85rem' }}>{authError}</div>}
+            {authError && <div style={{ color: 'var(--pink-ink)', fontWeight: 600, fontSize: '0.85rem' }} role="alert">{authError}</div>}
             <button type="submit" className="btn btn-primary" disabled={authBusy} style={{ alignSelf: 'flex-start' }}>
               {authBusy ? 'Please wait...' : authMode === 'register' ? 'Create Student Account' : 'Sign In'}
             </button>
@@ -386,8 +386,8 @@ export function ProfilePage({ profile, onProfileSaved }: ProfilePageProps) {
                     borderRadius: 12,
                     fontSize: '0.84rem',
                     fontWeight: 700,
-                    background: testResult.ok ? 'var(--mint)' : 'var(--surface-error)',
-                    color: testResult.ok ? '#6EE7B7' : '#FDA4AF',
+                    background: testResult.ok ? 'var(--mint)' : 'var(--pink)',
+                    color: testResult.ok ? 'var(--mint-ink)' : 'var(--pink-ink)',
                   }}
                 >
                   {testResult.message}
@@ -399,10 +399,10 @@ export function ProfilePage({ profile, onProfileSaved }: ProfilePageProps) {
                   style={{
                     padding: '10px 12px',
                     borderRadius: 12,
-                    background: 'var(--surface-warn)',
-                    border: '1px solid rgba(245, 158, 11, 0.35)',
+                    background: 'var(--yellow)',
+                    border: '1px solid rgba(245, 196, 94, 0.35)',
                     fontSize: '0.84rem',
-                    color: '#FDE68A',
+                    color: 'var(--yellow-ink)',
                   }}
                 >
                   <strong>How to enable Hindi voice on Windows 11 (free, no API key):</strong> Open Windows{' '}
@@ -451,7 +451,7 @@ export function ProfilePage({ profile, onProfileSaved }: ProfilePageProps) {
             )}
 
             {llmStatus.last_fallback_event && (
-              <div style={{ padding: 10, borderRadius: 12, background: 'var(--surface-warn)', border: '1px solid rgba(245, 158, 11, 0.35)', fontSize: '0.84rem' }}>
+              <div style={{ padding: 10, borderRadius: 12, background: 'var(--yellow)', border: '1px solid rgba(245, 196, 94, 0.35)', color: 'var(--yellow-ink)', fontSize: '0.84rem' }}>
                 <strong>Last failover:</strong> {llmStatus.last_fallback_event.from_model} →{' '}
                 {llmStatus.last_fallback_event.to_model} ({llmStatus.last_fallback_event.reason})
               </div>
@@ -470,7 +470,7 @@ export function ProfilePage({ profile, onProfileSaved }: ProfilePageProps) {
                       gap: 8,
                       padding: '8px 12px',
                       borderRadius: 12,
-                      background: 'var(--surface-sub)',
+                      background: 'var(--bg-elev)',
                       border: '1px solid var(--border)',
                       fontSize: '0.84rem',
                     }}

@@ -58,7 +58,7 @@ export function RewardsPage({ summary }: RewardsPageProps) {
         <div className="card">
           <div className="muted">Current Streak (Best: {summary?.best_streak ?? 0})</div>
           <div style={{ fontSize: '1.8rem', fontWeight: 900, display: 'flex', alignItems: 'center', gap: 8 }}>
-            <Flame size={24} color="#E68A00" /> {streak} {streak === 1 ? 'day' : 'days'}
+            <Flame size={24} color="#ffb36b" /> {streak} {streak === 1 ? 'day' : 'days'}
           </div>
         </div>
         <div className="card">
@@ -70,7 +70,7 @@ export function RewardsPage({ summary }: RewardsPageProps) {
         <div className="card">
           <div className="muted">Badges Earned</div>
           <div style={{ fontSize: '1.8rem', fontWeight: 900, display: 'flex', alignItems: 'center', gap: 8 }}>
-            <Award size={24} color="#176B45" /> {earnedCount} / {badges.length}
+            <Award size={24} color="var(--mint-ink)" /> {earnedCount} / {badges.length}
           </div>
         </div>
       </div>
@@ -101,7 +101,7 @@ export function RewardsPage({ summary }: RewardsPageProps) {
                   flexShrink: 0,
                 }}
               >
-                {b.earned ? <CheckCircle2 size={24} color="#176B45" /> : <Award size={24} color="var(--text-muted)" />}
+                {b.earned ? <CheckCircle2 size={24} color="var(--mint-ink)" /> : <Award size={24} color="var(--text-muted)" />}
               </div>
               <div>
                 <div style={{ fontWeight: 900 }}>{b.title}</div>

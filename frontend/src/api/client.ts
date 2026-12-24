@@ -27,9 +27,13 @@ import type {
 
 export class MimoApiError extends Error {
   status: number
-  constructor(message: string, status: number) {
+  code?: string
+  retryable?: boolean
+  constructor(message: string, status: number, code?: string, retryable?: boolean) {
     super(message)
     this.status = status
+    this.code = code
+    this.retryable = retryable
   }
 }
 
@@ -41,7 +45,7 @@ async function request<T>(path: string, init?: RequestInit): Promise<T> {
   })
   const data = await res.json().catch(() => ({}))
   if (!res.ok) {
-    throw new MimoApiError(data.error || `Request failed (${res.status})`, res.status)
+    throw new MimoApiError(data.error || `Request failed (${res.status})`, res.status, data.code, data.retryable)
   }
   return data as T
 }

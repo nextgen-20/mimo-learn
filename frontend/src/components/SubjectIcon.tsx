@@ -38,6 +38,9 @@ function getSubjectTheme(subject: string): SubjectTheme {
   if (s.includes('bio') || s.includes('botany') || s.includes('zoology')) {
     return { bg: '#DCFCE7', fg: '#15803D', Icon: Leaf }
   }
+  if (s.includes('social')) {
+    return { bg: '#E0F2FE', fg: '#0369A1', Icon: Globe2 }
+  }
   if (s.includes('science') || s.includes('evs') || s.includes('environ')) {
     return { bg: '#DDF6E9', fg: '#16A34A', Icon: FlaskConical }
   }
@@ -74,14 +77,27 @@ function getSubjectTheme(subject: string): SubjectTheme {
   return { bg: '#EDE8FF', fg: '#7956E8', Icon: BookOpen }
 }
 
+/** Mix a hex colour toward white so dark brand tones stay legible on the dark UI. */
+function lift(hex: string, amount = 0.5): string {
+  const n = parseInt(hex.slice(1), 16)
+  const mix = (c: number) => Math.round(c + (255 - c) * amount)
+  return `rgb(${mix((n >> 16) & 255)}, ${mix((n >> 8) & 255)}, ${mix(n & 255)})`
+}
+
+function tint(hex: string, alpha = 0.18): string {
+  const n = parseInt(hex.slice(1), 16)
+  return `rgba(${(n >> 16) & 255}, ${(n >> 8) & 255}, ${n & 255}, ${alpha})`
+}
+
 export const SubjectIcon: React.FC<{ subject: string; size?: number }> = ({ subject, size = 20 }) => {
-  const { bg, fg, Icon } = getSubjectTheme(subject)
+  const { fg, Icon } = getSubjectTheme(subject)
   return (
     <div
       className="subject-icon-box"
+      aria-hidden="true"
       style={{
-        background: bg,
-        color: fg,
+        background: tint(fg),
+        color: lift(fg),
       }}
     >
       <Icon size={size} strokeWidth={2.2} />

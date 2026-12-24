@@ -46,9 +46,9 @@ export function AppShell({
     <div className="mimo-shell">
       {/* Desktop Sidebar */}
       <aside className="mimo-sidebar" aria-label="Main navigation">
-        <div className="mimo-brand" style={{ flexDirection: 'column', alignItems: 'flex-start', gap: 6 }}>
-          <MimoLogo height={40} />
-          <div className="badge badge-purple">{studentGrade}</div>
+        <div className="mimo-brand">
+          <MimoLogo height={36} />
+          <span className="badge badge-purple">{studentGrade}</span>
         </div>
 
         <nav className="mimo-nav-list">
@@ -63,28 +63,16 @@ export function AppShell({
                 onClick={() => onNavigate(item.id)}
                 aria-current={isActive ? 'page' : undefined}
               >
-                <Icon size={20} />
+                <Icon size={19} aria-hidden="true" />
                 <span>{item.label}</span>
               </button>
             )
           })}
         </nav>
 
-        <div
-          className="card"
-          style={{
-            padding: 14,
-            background: 'var(--surface-sub)',
-            borderColor: 'var(--border)',
-            boxShadow: 'none',
-          }}
-        >
-          <div style={{ fontWeight: 800, fontSize: '0.85rem', marginBottom: 4 }}>
-            Hi, {studentName}!
-          </div>
-          <div className="muted" style={{ fontSize: '0.78rem' }}>
-            1-on-1 interactive learning companion
-          </div>
+        <div className="mimo-sidebar-foot">
+          <strong>{studentName}</strong>
+          <span>{studentGrade}</span>
         </div>
       </aside>
 
@@ -95,7 +83,7 @@ export function AppShell({
           <div style={{ display: 'flex', alignItems: 'center', gap: 10 }}>
             <MimoMascot mood="teaching" size={34} />
             <div>
-              <div className="mimo-brand-title" style={{ fontSize: '1.1rem' }}>
+              <div className="mimo-brand-title" style={{ fontSize: '1.05rem' }}>
                 Mimo
               </div>
               <div className="muted" style={{ fontSize: '0.74rem' }}>
@@ -114,8 +102,7 @@ export function AppShell({
               <Flame size={16} fill={streakDays > 0 ? 'currentColor' : 'none'} />
               <span>{streakDays}</span>
             </button>
-            <span className="badge badge-purple">{studentName}</span>
-          </div>
+            </div>
         </header>
 
         {/* Desktop Top-Right Everyday Streak Corner */}
@@ -170,8 +157,8 @@ export function AppShell({
               style={{
                 display: 'block',
                 fontSize: '0.7rem',
-                fontWeight: 800,
-                color: activeTab === 'ask' ? 'var(--primary)' : 'var(--text-muted)',
+                fontWeight: 650,
+                color: activeTab === 'ask' ? 'var(--secondary)' : 'var(--text-muted)',
                 marginTop: 2,
               }}
             >
@@ -181,11 +168,11 @@ export function AppShell({
 
           <button
             type="button"
-            className={`bottom-item ${activeTab === 'rewards' ? 'active' : ''}`}
-            onClick={() => onNavigate('rewards')}
+            className={`bottom-item ${activeTab === 'learning' ? 'active' : ''}`}
+            onClick={() => onNavigate('learning')}
           >
-            <Award size={20} />
-            <span>Rewards</span>
+            <BookOpen size={20} />
+            <span>Learning</span>
           </button>
 
           <button

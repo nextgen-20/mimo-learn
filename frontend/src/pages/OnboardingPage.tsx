@@ -139,7 +139,7 @@ export function OnboardingPage({ initialProfile, onComplete }: OnboardingPagePro
         </div>
 
         {error && (
-          <div style={{ color: '#9C2454', fontWeight: 700, fontSize: '0.88rem' }}>{error}</div>
+          <div style={{ color: 'var(--pink-ink)', fontWeight: 600, fontSize: '0.88rem' }} role="alert">{error}</div>
         )}
 
         <button type="submit" className="btn btn-primary" disabled={saving} style={{ width: '100%' }}>

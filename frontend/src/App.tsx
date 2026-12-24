@@ -1,15 +1,9 @@
-import { useCallback, useEffect, useState } from 'react'
+import { lazy, Suspense, useCallback, useEffect, useState } from 'react'
 import { mimoApi } from './api/client'
 import { AppShell } from './components/AppShell'
 import { MimoMascot } from './components/MimoMascot'
-import { AskMimoPage } from './pages/AskMimoPage'
-import { ClassroomPage } from './pages/ClassroomPage'
-import { ExplorePage } from './pages/ExplorePage'
 import { HomePage } from './pages/HomePage'
-import { MyLearningPage } from './pages/MyLearningPage'
 import { OnboardingPage } from './pages/OnboardingPage'
-import { ProfilePage } from './pages/ProfilePage'
-import { RewardsPage } from './pages/RewardsPage'
 import type {
   ChapterOutline,
   LearningSummary,
@@ -17,6 +11,24 @@ import type {
   NavTab,
   StudentProfile,
 } from './types/mimo'
+
+// Everything except Home is split into its own chunk so the first screen stays small.
+const AskMimoPage = lazy(() => import('./pages/AskMimoPage').then((m) => ({ default: m.AskMimoPage })))
+const ClassroomPage = lazy(() => import('./pages/ClassroomPage').then((m) => ({ default: m.ClassroomPage })))
+const ExplorePage = lazy(() => import('./pages/ExplorePage').then((m) => ({ default: m.ExplorePage })))
+const MyLearningPage = lazy(() => import('./pages/MyLearningPage').then((m) => ({ default: m.MyLearningPage })))
+const ProfilePage = lazy(() => import('./pages/ProfilePage').then((m) => ({ default: m.ProfilePage })))
+const RewardsPage = lazy(() => import('./pages/RewardsPage').then((m) => ({ default: m.RewardsPage })))
+
+function PageFallback() {
+  return (
+    <div role="status" aria-busy="true" aria-label="Loading" style={{ display: 'flex', flexDirection: 'column', gap: 14 }}>
+      <div className="skeleton" style={{ height: 32, width: '40%' }} />
+      <div className="skeleton" style={{ height: 120 }} />
+      <div className="skeleton" style={{ height: 120 }} />
+    </div>
+  )
+}
 
 function readUrlState() {
   const params = new URLSearchParams(window.location.search)
@@ -121,25 +133,33 @@ export function App() {
     chapter_number?: string
     mode?: 'lesson' | 'revision'
   }) => {
-    const res = await mimoApi.startOrResumeSession(params)
-    setActiveSession(res.session)
-    setActiveOutline(res.outline)
-    setActiveTab('classroom')
-    refreshSummary()
+    try {
+      const res = await mimoApi.startOrResumeSession(params)
+      setActiveSession(res.session)
+      setActiveOutline(res.outline)
+      setActiveTab('classroom')
+      refreshSummary()
+    } catch (err) {
+      setBackendError(err instanceof Error ? err.message : 'Could not open that lesson.')
+    }
   }
 
   const handleResumeSession = async (sess: LessonSession) => {
-    const res = await mimoApi.startOrResumeSession({
-      grade: sess.grade,
-      subject: sess.subject,
-      book: sess.book,
-      chapter: sess.chapter,
-      chapter_number: sess.chapter_number,
-      mode: sess.mode,
-    })
-    setActiveSession(res.session)
-    setActiveOutline(res.outline)
-    setActiveTab('classroom')
+    try {
+      const res = await mimoApi.startOrResumeSession({
+        grade: sess.grade,
+        subject: sess.subject,
+        book: sess.book,
+        chapter: sess.chapter,
+        chapter_number: sess.chapter_number,
+        mode: sess.mode,
+      })
+      setActiveSession(res.session)
+      setActiveOutline(res.outline)
+      setActiveTab('classroom')
+    } catch (err) {
+      setBackendError(err instanceof Error ? err.message : 'Could not resume that lesson.')
+    }
   }
 
   const handleProfileSaved = (profile: StudentProfile) => {
@@ -152,9 +172,9 @@ export function App() {
 
   if (loadingInitial) {
     return (
-      <div style={{ minHeight: '100vh', display: 'flex', flexDirection: 'column', alignItems: 'center', justifyContent: 'center', gap: 14, background: 'var(--bg)' }}>
-        <MimoMascot mood="thinking" size={84} />
-        <div style={{ fontWeight: 800, color: 'var(--primary)' }}>Loading Mimo...</div>
+      <div role="status" style={{ minHeight: '100vh', display: 'flex', flexDirection: 'column', alignItems: 'center', justifyContent: 'center', gap: 14, background: 'var(--bg)' }}>
+        <MimoMascot mood="thinking" size={72} />
+        <div className="muted">Loading Mimo…</div>
       </div>
     )
   }
@@ -181,19 +201,17 @@ export function App() {
       bestStreak={summary?.best_streak ?? 0}
     >
       {backendError && (
-        <div
-          className="card"
-          style={{
-            marginBottom: 16,
-            borderColor: '#F5B8C8',
-            background: '#FFF5F8',
-          }}
-        >
-          <strong>Connection notice:</strong> {backendError}. Start the Python backend with{' '}
-          <code>python -m mimo_curriculum.server</code>.
+        <div className="alert alert-error" role="alert" style={{ marginBottom: 16 }}>
+          <div>
+            <strong>Something went wrong.</strong> {backendError}
+            <div style={{ fontSize: '0.8rem', marginTop: 4, opacity: 0.85 }}>
+              If the server isn't running, start it with <code>python -m mimo_curriculum.server</code>.
+            </div>
+          </div>
         </div>
       )}
 
+      <Suspense fallback={<PageFallback />}>
       {activeTab === 'home' && (
         <HomePage
           summary={summary}
@@ -232,6 +250,7 @@ export function App() {
             refreshSummary()
           }}
           onNavigate={handleNavigate}
+          onStartLesson={handleStartLesson}
         />
       )}
 
@@ -248,6 +267,7 @@ export function App() {
       {activeTab === 'profile' && (
         <ProfilePage profile={summary?.profile || null} onProfileSaved={handleProfileSaved} />
       )}
+      </Suspense>
     </AppShell>
   )
 }

@@ -16,8 +16,12 @@ import {
 } from 'lucide-react'
 import type { WhiteboardElement, WhiteboardPayload } from '../types/mimo'
 import { splitSentences, ttsEngine } from '../tts/ttsEngine'
-import { Scene3DViewer } from './Scene3DViewer'
 import { MimoMascot } from './MimoMascot'
+
+// three.js is ~500 kB: only fetch it when a lesson actually has a 3D scene.
+const Scene3DViewer = React.lazy(() =>
+  import('./Scene3DViewer').then((m) => ({ default: m.Scene3DViewer }))
+)
 
 interface WhiteboardRendererProps {
   visual: WhiteboardPayload
@@ -888,7 +892,15 @@ export const WhiteboardRenderer: React.FC<WhiteboardRendererProps> = ({
         </div>
 
         <div style={{ minWidth: 0, maxWidth: '100%' }}>
-          <Scene3DViewer scene={visual.scene_3d} compact={!isModal} />
+          <React.Suspense
+            fallback={
+              <div role="status" style={{ padding: 24, textAlign: 'center', color: '#5d5873', fontSize: '0.9rem' }}>
+                Loading 3D scene…
+              </div>
+            }
+          >
+            <Scene3DViewer scene={visual.scene_3d} compact={!isModal} />
+          </React.Suspense>
         </div>
       </div>
 
