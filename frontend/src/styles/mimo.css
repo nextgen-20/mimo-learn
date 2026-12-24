@@ -598,8 +598,7 @@ h1, h2, h3, h4, p { margin: 0; }
 
 .home-subject-icon {
   width: 40px; height: 40px; flex: 0 0 40px;
-  display: grid; place-items: center; border-radius: 10px;
-  background: var(--surface-3);
+  display: grid; place-items: center;
 }
 
 .home-subject-copy { min-width: 0; display: flex; flex-direction: column; gap: 1px; }
@@ -937,13 +936,23 @@ h1, h2, h3, h4, p { margin: 0; }
    Tutor (Ask Mimo) + rich text
    ========================================================================== */
 
+.ask-page {
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
+  /* shell streak bar (~50px) + content padding (20 top, 56 bottom) */
+  height: calc(100vh - 130px);
+  min-height: 560px;
+}
+
 .tutor-layout {
+  flex: 1;
+  min-height: 0;
   display: grid;
   grid-template-columns: 260px minmax(0, 1fr);
+  grid-template-rows: minmax(0, 1fr);
   gap: 20px;
-  align-items: start;
-  height: calc(100vh - 150px);
-  min-height: 520px;
+  align-items: stretch;
 }
 
 .tutor-history { display: flex; flex-direction: column; gap: 4px; max-height: 100%; overflow-y: auto; }
@@ -999,7 +1008,7 @@ h1, h2, h3, h4, p { margin: 0; }
   border-top: 1px solid var(--border); background: var(--bg-elev);
 }
 .composer-row { display: flex; align-items: flex-end; gap: 8px; }
-.composer textarea { resize: none; max-height: 140px; min-height: 42px; line-height: 1.4; }
+.composer textarea { flex: 1; min-width: 0; resize: none; max-height: 140px; min-height: 42px; line-height: 1.4; }
 
 .tutor-empty { margin: auto; max-width: 520px; text-align: center; display: flex; flex-direction: column; align-items: center; gap: 12px; padding: 20px 8px; }
 .starter-grid { display: grid; gap: 8px; width: 100%; margin-top: 6px; }
@@ -1025,6 +1034,11 @@ h1, h2, h3, h4, p { margin: 0; }
 .copy-btn { border: 0; background: transparent; color: var(--secondary); font-size: 0.72rem; font-weight: 650; cursor: pointer; padding: 2px 6px; border-radius: 5px; }
 .copy-btn:hover { background: var(--primary-soft); }
 
+/* Wide screens: the lesson makes room for the tutor instead of sitting under it */
+@media (min-width: 1280px) {
+  .player.tutor-open { padding-right: 400px; }
+}
+
 /* Classroom mini tutor (inside drawer) reuses .msg / .rich */
 .drawer-body .msg-user .msg-body { max-width: 92%; }
 
@@ -1033,10 +1047,11 @@ h1, h2, h3, h4, p { margin: 0; }
 @media (max-width: 1120px) {
   .home-lower { grid-template-columns: minmax(0, 1fr); }
   .grid-4 { grid-template-columns: repeat(2, minmax(0, 1fr)); }
-  .tutor-layout { grid-template-columns: minmax(0, 1fr); height: auto; }
-  .tutor-main { height: calc(100vh - 230px); min-height: 460px; }
+  .tutor-layout { grid-template-columns: minmax(0, 1fr); grid-template-rows: auto minmax(0, 1fr); }
   .tutor-history { flex-direction: row; overflow-x: auto; padding-bottom: 4px; }
   .history-item { flex: 0 0 auto; width: auto; max-width: 200px; border: 1px solid var(--border); }
+  .tutor-history .eyebrow,
+  .tutor-history > .muted { display: none; }
 }
 
 @media (max-width: 1023px) {
@@ -1051,6 +1066,9 @@ h1, h2, h3, h4, p { margin: 0; }
   }
 
   .mimo-content { padding: 16px 16px calc(88px + env(safe-area-inset-bottom)); }
+  .ask-page { height: auto; min-height: 0; }
+  .tutor-layout { display: flex; flex-direction: column; }
+  .tutor-main { height: 78vh; height: 78dvh; min-height: 440px; }
 
   .mimo-bottom-nav {
     display: grid; grid-template-columns: repeat(5, 1fr); align-items: center;
@@ -1077,13 +1095,17 @@ h1, h2, h3, h4, p { margin: 0; }
   .grid-2, .grid-3 { grid-template-columns: minmax(0, 1fr); }
   .subject-grid, .chapter-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 10px; }
 
-  .player { grid-template-columns: minmax(0, 1fr); grid-template-areas: 'top' 'stage' 'dock'; }
+  .player,
+  .player.rail-closed {
+    grid-template-columns: minmax(0, 1fr);
+    grid-template-rows: auto minmax(0, 1fr) auto;
+    grid-template-areas: 'top' 'stage' 'dock';
+  }
   .player-rail {
     position: fixed; inset: 0 auto 0 0; width: min(300px, 86vw); z-index: 58;
     box-shadow: var(--shadow-lg);
   }
   .player.rail-closed .player-rail { display: none; }
-  .player:not(.rail-closed) { grid-template-columns: minmax(0, 1fr); }
   .player-stage { padding: 16px 14px 6px; }
   .board { padding: 20px 18px; }
   .board-title { font-size: 1.4rem; }
@@ -1096,6 +1118,17 @@ h1, h2, h3, h4, p { margin: 0; }
   .next-up .btn { width: 100%; }
   .board-compare { grid-template-columns: minmax(0, 1fr); }
   .stat-value { font-size: 1.4rem; }
+}
+
+@media (max-width: 560px) {
+  .ask-page .page-head .muted { display: none; }
+  /* Composer: the text box gets its own full-width row, tools and Send sit below it */
+  .composer-row { flex-wrap: wrap; }
+  .composer-row textarea { order: -1; flex: 1 1 100%; }
+  .composer-row .btn-primary { margin-left: auto; }
+  .dock-row .btn span { display: none; }
+  .dock-row .btn.btn-primary span { display: inline; }
+  .caption-bar { font-size: 0.85rem; padding: 6px 10px; }
 }
 
 @media (max-width: 420px) {

@@ -585,6 +585,15 @@ def load_lesson_bundle(conn: sqlite3.Connection, session_id: int, lesson_id: Opt
             (sess["canonical_chapter_id"], lang),
         ).fetchone()
         lid = row["id"] if row else None
+        if lid:
+            # A reusable lesson was found for this session but the session isn't tied to it yet.
+            # Bind it so total_steps matches the slide count; otherwise slide navigation is
+            # clamped to the outline's step count and progress is computed against the wrong total.
+            lesson_version = conn.execute(
+                "SELECT lesson_version FROM master_lessons WHERE id = ?", (lid,)
+            ).fetchone()["lesson_version"]
+            _bind_session_to_master_lesson(conn, session_id, lid, int(lesson_version))
+            sess = dict(conn.execute("SELECT * FROM lesson_sessions WHERE id = ?", (session_id,)).fetchone())
 
     if not lid:
         return {"session": sess, "lesson": None, "slides": [], "attempts": {}}

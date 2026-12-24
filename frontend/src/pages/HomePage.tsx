@@ -28,6 +28,7 @@ export function HomePage({ summary, onNavigate, onSelectSubject, onStartLesson, 
   const [pathChapters, setPathChapters] = useState<ChapterItem[]>([])
   const [loading, setLoading] = useState(true)
   const [error, setError] = useState<string | null>(null)
+  const focusSubject = summary?.latest_session?.subject || ''
 
   useEffect(() => {
     let active = true
@@ -39,7 +40,8 @@ export function HomePage({ summary, onNavigate, onSelectSubject, onStartLesson, 
         if (!active) return
         setSubjects(res.subjects)
         if (res.subjects.length) {
-          const chapters = await mimoApi.getChapters(grade, res.subjects[0].subject)
+          const focus = res.subjects.find((s) => s.subject === focusSubject) || res.subjects[0]
+          const chapters = await mimoApi.getChapters(grade, focus.subject)
           if (active) setPathChapters(chapters.chapters.slice(0, 5))
         } else if (active) setPathChapters([])
       })
@@ -52,11 +54,11 @@ export function HomePage({ summary, onNavigate, onSelectSubject, onStartLesson, 
     return () => {
       active = false
     }
-  }, [grade])
+  }, [grade, focusSubject])
 
   const latest = summary?.latest_session || null
   const resumable = latest && latest.status !== 'completed' ? latest : null
-  const firstSubject = subjects[0]?.subject || ''
+  const firstSubject = (subjects.find((s) => s.subject === focusSubject) || subjects[0])?.subject || ''
   const nextChapter = pathChapters.find((c) => c.session_status !== 'completed') || null
   const totalChapters = subjects.reduce(
     (sum, s) => sum + s.books.reduce((n, b) => n + b.canonical_chapter_count, 0),

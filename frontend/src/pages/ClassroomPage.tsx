@@ -19,6 +19,7 @@ import {
   X,
 } from 'lucide-react'
 import { mimoApi } from '../api/client'
+import { classifyReply, explainAiFailure, failureFromError } from '../api/aiStatus'
 import { MimoMascot } from '../components/MimoMascot'
 import { ResourceIcon } from '../components/ResourceIcon'
 import { RichText } from '../components/RichText'
@@ -377,12 +378,19 @@ export function ClassroomPage({ session, outline, onSessionUpdated, onNavigate, 
         setActiveLang(res.preferred_language)
         loadOrGenerateSlides(session.id)
       }
+      if (classifyReply(res.response_kind) === 'unavailable') {
+        // The server returned an error sentence, not an answer: show it as a failure, keep the question.
+        const f = explainAiFailure(res.response_kind)
+        setAskError(`${f.title}. ${f.detail}`)
+        return
+      }
       setQaLog((prev) => [...prev, { q, a: res.reply }])
       setQuestion('')
       if (wantsVisualBoard) await loadLiveWhiteboard(q, true, nextLang === 'hi' ? 'hi' : 'en')
     } catch (err) {
       // Never invent an answer: show the real failure and keep the question so it can be re-sent.
-      setAskError(err instanceof Error ? err.message : 'Mimo could not answer right now.')
+      const f = failureFromError(err)
+      setAskError(`${f.title}. ${f.detail}`)
     } finally {
       setAsking(false)
     }
@@ -433,7 +441,7 @@ export function ClassroomPage({ session, outline, onSessionUpdated, onNavigate, 
     })
 
   return (
-    <div className={`player ${railOpen ? '' : 'rail-closed'}`} role="region" aria-label={`Lesson: ${lesson?.title || session.chapter}`}>
+    <div className={`player ${railOpen ? '' : 'rail-closed'} ${tutorOpen ? 'tutor-open' : ''}`} role="region" aria-label={`Lesson: ${lesson?.title || session.chapter}`}>
       {/* Top bar */}
       <header className="player-top" style={{ position: 'relative' }}>
         <button type="button" className="btn btn-ghost btn-sm btn-icon" onClick={() => { stopNarration(); onNavigate('learning') }} aria-label="Leave lesson">

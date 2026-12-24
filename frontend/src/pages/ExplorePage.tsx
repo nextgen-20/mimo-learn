@@ -41,7 +41,7 @@ interface ExplorePageProps {
   }) => void
 }
 
-const TILE_PASTELS = ['#EDE8FF', '#FFF0B8', '#DDF6E9', '#E2EEFF', '#FFE2ED']
+const TILE_PASTELS = ['#cfc3fb', '#f5d98f', '#a8ebc9', '#b6d3fb', '#f9b8cb']
 
 function StatusBadge({ status }: { status: ResourceItem['processing_status'] }) {
   if (status === 'Processed') return <span className="badge badge-mint">Processed</span>
@@ -267,8 +267,8 @@ export function ExplorePage({
       </div>
 
       {error && (
-        <div className="card" style={{ borderColor: '#F5B8C8', background: '#FFF5F8', display: 'flex', gap: 10 }}>
-          <AlertCircle size={20} color="#9C2454" />
+        <div className="alert alert-error" role="alert">
+          <AlertCircle size={18} aria-hidden="true" />
           <span>{error}</span>
         </div>
       )}
@@ -350,7 +350,7 @@ export function ExplorePage({
             {detail.outline.curriculum_content_ready ? (
               <div style={{ display: 'flex', flexDirection: 'column', gap: 10 }}>
                 {Object.entries(detail.outline.source_derived_outline).map(([ktype, items]) => (
-                  <div key={ktype} style={{ padding: 12, borderRadius: 14, background: '#F8F7FF' }}>
+                  <div key={ktype} style={{ padding: 12, borderRadius: 14, background: 'var(--bg-elev)', border: '1px solid var(--border)' }}>
                     <strong style={{ textTransform: 'capitalize' }}>{ktype.replace('_', ' ')}</strong>
                     <ul style={{ margin: '6px 0 0 18px' }}>
                       {items.map((it, i) => (
@@ -383,9 +383,9 @@ export function ExplorePage({
                       justifyContent: 'space-between',
                       gap: 12,
                       padding: '10px 14px',
-                      borderRadius: 14,
+                      borderRadius: 12,
                       border: '1px solid var(--border)',
-                      background: '#FFFFFF',
+                      background: 'var(--bg-elev)',
                     }}
                   >
                     <div style={{ display: 'flex', alignItems: 'center', gap: 12, minWidth: 200 }}>

@@ -68,7 +68,7 @@ export function MyLearningPage({ summary, onResumeSession, onNavigate }: MyLearn
                   gap: 12,
                   padding: 14,
                   borderRadius: 16,
-                  background: '#F8F7FF',
+                  background: 'var(--bg-elev)',
                   border: '1px solid var(--border)',
                 }}
               >
@@ -105,7 +105,7 @@ export function MyLearningPage({ summary, onResumeSession, onNavigate }: MyLearn
                   alignItems: 'center',
                   justifyContent: 'space-between',
                   padding: 12,
-                  borderRadius: 14,
+                  borderRadius: 12,
                   background: 'var(--mint)',
                 }}
               >

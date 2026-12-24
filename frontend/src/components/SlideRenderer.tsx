@@ -63,8 +63,9 @@ export function SlideRenderer({
 
   const bullets = slide.content?.bullets || []
   const sentences = splitSentences(slide.narration_text)
-  const boardLines = bullets.length > 0 ? bullets : sentences
   const isQuestionSlide = QUESTION_TYPES.includes(slide.slide_type)
+  // On question slides the narration is just the prompt read aloud; the prompt is already shown in the question card.
+  const boardLines = bullets.length > 0 ? bullets : isQuestionSlide ? [] : sentences
   const answered = attempt?.is_correct === 1
 
   const [revealedCount, setRevealedCount] = useState<number>(1)
